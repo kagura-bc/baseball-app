@@ -141,11 +141,15 @@ def assign_and_display_lineup(stats, pos_df, selected_players, season_pa_dict=No
             )
             outs[normal_out_mask] = 1
 
-            if "アウト数" in df_p_calc.columns and df_p_calc["アウト数"].sum() > 0:
-                df_p_calc["outs_calc"] = pd.to_numeric(df_p_calc["アウト数"], errors='coerce').fillna(outs)
+            if "アウト数" in df_p_calc.columns:
+                outs_num = pd.to_numeric(df_p_calc["アウト数"], errors='coerce')
+                if outs_num.fillna(0).sum() > 0:
+                    df_p_calc["outs_calc"] = outs_num.fillna(outs)
+                else:
+                    df_p_calc["outs_calc"] = outs
             else:
                 df_p_calc["outs_calc"] = outs
-
+                
             df_p_calc["so_calc"] = res_str.isin(["三振", "振り逃げ三振"]).astype(int)
             if "自責点" in df_p_calc.columns:
                 df_p_calc["er_calc"] = pd.to_numeric(df_p_calc["自責点"], errors='coerce').fillna(0)

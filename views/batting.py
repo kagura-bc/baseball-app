@@ -94,12 +94,37 @@ def calculate_outs(df: pd.DataFrame) -> int:
     return s_outs + dp_outs + t_outs
 
 
+def get_next_inning_with_suffix(curr_inn_str: str, suffix: str, full_list: list) -> str:
+    """表裏混在のリストから、同じ表裏（自チーム攻撃回）の次のイニングを返す"""
+    try:
+        idx = full_list.index(curr_inn_str)
+        for nxt in full_list[idx + 1:]:
+            if nxt.endswith(suffix):
+                return nxt
+    except ValueError:
+        pass
+    return curr_inn_str
+
+
 # --- BSOおよび球数インジケーターのHTML描画関数 ---
-def render_bso_indicator(outs, balls, strikes, pitch_count):
+def render_bso_indicator(outs, balls, strikes, pitch_count, show_count=True):
     out_circles = "".join([
         f'<span style="display:inline-block; width:22px; height:22px; border-radius:50%; background-color:{"#ef4444" if i < outs else "#d1d5db"}; margin-right:5px;"></span>'
         for i in range(2)
     ])
+
+    if not show_count:
+        return f"""
+        <div style="display: flex; align-items: center; gap: 18px; font-weight: bold; font-size: 18px; background-color: #f8f9fa; padding: 0 14px; height: 40px; box-sizing: border-box; border-radius: 8px; border: 1px solid #e5e7eb;">
+            <div style="display: flex; align-items: center; white-space: nowrap;">
+                <span style="margin-right: 6px; color: #ef4444; font-size: 18px;">O</span>{out_circles}
+            </div>
+            <div style="font-size: 13px; color: #6b7280; background-color: #ffffff; border: 1px solid #d1d5db; padding: 2px 12px; line-height: 1.3; border-radius: 12px; margin-left: auto; white-space: nowrap;">
+                ボールカウント登録: OFF
+            </div>
+        </div>
+        """
+
     ball_circles = "".join([
         f'<span style="display:inline-block; width:22px; height:22px; border-radius:50%; background-color:{"#22c55e" if i < balls else "#d1d5db"}; margin-right:5px;"></span>'
         for i in range(3)
@@ -110,17 +135,17 @@ def render_bso_indicator(outs, balls, strikes, pitch_count):
     ])
 
     return f"""
-    <div style="display: flex; align-items: center; gap: 18px; font-weight: bold; font-size: 18px; background-color: #f8f9fa; padding: 8px 14px; border-radius: 8px; border: 1px solid #e5e7eb; margin-bottom: 8px;">
-        <div style="display: flex; align-items: center;">
+    <div style="display: flex; align-items: center; gap: 18px; font-weight: bold; font-size: 18px; background-color: #f8f9fa; padding: 0 14px; height: 40px; box-sizing: border-box; border-radius: 8px; border: 1px solid #e5e7eb;">
+        <div style="display: flex; align-items: center; white-space: nowrap;">
             <span style="margin-right: 6px; color: #ef4444; font-size: 18px;">O</span>{out_circles}
         </div>
-        <div style="display: flex; align-items: center;">
+        <div style="display: flex; align-items: center; white-space: nowrap;">
             <span style="margin-right: 6px; color: #22c55e; font-size: 18px;">B</span>{ball_circles}
         </div>
-        <div style="display: flex; align-items: center;">
+        <div style="display: flex; align-items: center; white-space: nowrap;">
             <span style="margin-right: 6px; color: #eab308; font-size: 18px;">S</span>{strike_circles}
         </div>
-        <div style="font-size: 14px; color: #374151; background-color: #ffffff; border: 1px solid #d1d5db; padding: 3px 12px; border-radius: 12px; margin-left: auto;">
+        <div style="font-size: 14px; color: #374151; background-color: #ffffff; border: 1px solid #d1d5db; padding: 2px 12px; line-height: 1.3; border-radius: 12px; margin-left: auto; white-space: nowrap;">
             球数: <b style="font-size: 16px;">{pitch_count}</b> 球
         </div>
     </div>
@@ -463,8 +488,11 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
     b_inning_suffix = "表" if is_kagura_top else "裏"
     target_default_inn = f"1回{b_inning_suffix}"
 
-    # ★ ここを追加（1回〜12回までのイニングリストを生成）
-    inn_list = [f"{i}回{b_inning_suffix}" for i in range(1, 13)]
+    # ★ 1回表〜12回裏まで表・裏の両方を生成
+    inn_list = [f"{i}回{half}" for i in range(1, 13) for half in ["表", "裏"]]
+
+    if "persistent_enable_pitch_count" not in st.session_state:
+        st.session_state["persistent_enable_pitch_count"] = True
 
     current_match_id = f"{selected_date_str}_{opp_team}_{match_type}_{kagura_order}"
     
@@ -475,16 +503,24 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
     
     if match_changed:
         all_keys = list(st.session_state.keys())
-        target_prefixes = ["sn", "sp", "sr", "si", "st", "sd", "row_sr", "quick_", "persistent_", "batting_inning_select", "scorer_name_ui", "saved_lineup", "batter_offset", "lineup_states", "batting_error_msg", "sn_dh_pitcher", "sync_batting_"]
+        target_prefixes = [
+            "sn", "sp", "sr", "si", "st", "sd", "row_sr", "quick_", "persistent_",
+            "batting_inning_select", "scorer_name_ui", "saved_lineup", "batter_offset",
+            "lineup_states", "batting_error_msg", "sn_dh_pitcher", "dh_pitcher_name_state",
+            "b_count_", "s_count_", "f_count_", "pitch_count_",
+            "runner_1b_", "runner_2b_", "runner_3b_", "toggle_b_pitch_count_", "sync_batting_"
+        ]
         for key in all_keys:
+            if key == "persistent_enable_pitch_count":
+                continue
             if any(key.startswith(prefix) for prefix in target_prefixes):
                 del st.session_state[key]
         
         st.session_state["persistent_inn"] = target_default_inn
         st.session_state["last_match_id"] = current_match_id
 
-    # 攻守設定と現在のイニング表裏が不一致の場合は強制リセット
-    if "persistent_inn" not in st.session_state or not st.session_state["persistent_inn"].endswith(b_inning_suffix):
+    # 表・裏の両方を許容し、リストに存在しない場合のみデフォルトへリセット
+    if "persistent_inn" not in st.session_state or st.session_state["persistent_inn"] not in inn_list:
         st.session_state["persistent_inn"] = target_default_inn
 
     if "batter_offset" not in st.session_state:
@@ -492,8 +528,6 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
         
     if "display_order_count" not in st.session_state:
         st.session_state["display_order_count"] = 9
-
-    is_kagura_top = (kagura_order == "先攻 (表)")
     target_date_str = pd.to_datetime(selected_date_str, errors='coerce').strftime('%Y-%m-%d')
 
     cache_key = f"cache_batting_{selected_date_str}_{opp_team}_{match_type}"
@@ -546,7 +580,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
 
     if not today_batting_df.empty:
         lineup_event_df = today_batting_df[today_batting_df["結果"].astype(str).isin(["スタメン", "守備変更", "交代", "試合前"])]
-        for i in range(15):
+        for i in range(20):
             order_num = i + 1
             order_rows = lineup_event_df[pd.to_numeric(lineup_event_df["打順"], errors='coerce') == order_num]
             if not order_rows.empty:
@@ -578,7 +612,9 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
         if not today_batting_df.empty:
             valid_inn_df = today_batting_df[~today_batting_df["イニング"].astype(str).isin(["まとめ入力", "試合終了", "試合前", "", "nan"])]
             if not valid_inn_df.empty:
-                st.session_state["persistent_inn"] = valid_inn_df.iloc[-1]["イニング"]
+                last_inn = str(valid_inn_df.iloc[-1]["イニング"]).strip()
+                if last_inn in inn_list:
+                    st.session_state["persistent_inn"] = last_inn
 
             if "scorer_name_ui" not in st.session_state:
                 valid_scorer_df = today_batting_df[
@@ -591,7 +627,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
         st.session_state[sync_key] = True
 
     if not match_changed and not today_batting_df.empty:
-        for idx in range(15):
+        for idx in range(20):
             name_key = f"sn{idx}"
             pos_key = f"sp{idx}"
             
@@ -801,6 +837,10 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
         if "saved_lineup" not in st.session_state:
             st.session_state["saved_lineup"] = {}
 
+        pending_lineup_updates = {}
+        pending_dh_pitcher_update = None
+        enable_pitch_count = st.session_state.get("persistent_enable_pitch_count", True)
+
         # ★ 投手成績ページと同等のスタメン判定（イニング: 試合前 && 結果: スタメン）
         has_today_lineup = False
         if not today_batting_df.empty and "イニング" in today_batting_df.columns and "結果" in today_batting_df.columns:
@@ -838,7 +878,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                         "スコアラー": scorer,
                         "グラウンド": final_ground
                     })
-                    st.session_state.setdefault("lineup_states", {})[i] = {
+                    pending_lineup_updates[i] = {
                         "name": clean_name,
                         "pos": current_pos
                     }
@@ -862,6 +902,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                     "スコアラー": scorer,
                     "グラウンド": final_ground
                 })
+                pending_dh_pitcher_update = clean_dh_p_name
         else:
             for i in range(display_count):
                 name_val = st.session_state.get(f"sn{i}")
@@ -892,7 +933,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                             "グラウンド": final_ground
                         })
                         next_state_pos = prev_pos if current_pos in ["打", "走"] and prev_pos else current_pos
-                        st.session_state["lineup_states"][i] = {"name": clean_name, "pos": next_state_pos}
+                        pending_lineup_updates[i] = {"name": clean_name, "pos": next_state_pos}
                     
                     elif prev_name == clean_name and prev_pos and prev_pos != current_pos:
                         rows_to_add.append({
@@ -911,13 +952,13 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                             "スコアラー": scorer,
                             "グラウンド": final_ground
                         })
-                        st.session_state["lineup_states"][i] = {"name": clean_name, "pos": current_pos}
+                        pending_lineup_updates[i] = {"name": clean_name, "pos": current_pos}
 
             dh_pitcher_val = st.session_state.get("sn_dh_pitcher")
             if dh_pitcher_val:
                 clean_dh_p_name = dh_pitcher_val.split(" (")[0].strip()
                 prev_dh_p = st.session_state.get("dh_pitcher_name_state", "")
-                if prev_dh_p and prev_dh_p != clean_dh_p_name:
+                if prev_dh_p != clean_dh_p_name:
                     rows_to_add.append({
                         "日付": current_date_formatted,
                         "対戦相手": final_opp,
@@ -934,10 +975,9 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                         "スコアラー": scorer,
                         "グラウンド": final_ground
                     })
-                    st.session_state["dh_pitcher_name_state"] = clean_dh_p_name
+                    pending_dh_pitcher_update = clean_dh_p_name
 
-        is_kagura_top = (kagura_order == "先攻 (表)")
-        is_kagura_attack = ("表" in inn_val) if is_kagura_top else ("裏" in inn_val)
+        is_kagura_attack = ("表" in inn_val) if ("先攻" in str(kagura_order)) else ("裏" in inn_val)
         sub_validation_error = None
 
         for row in rows_to_add:
@@ -1015,16 +1055,23 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
         cur_2b_name = get_clean_runner(st.session_state.get(f"runner_2b_{curr_counter}"))
         cur_3b_name = get_clean_runner(st.session_state.get(f"runner_3b_{curr_counter}"))
 
-        # ★ カウント・球数の計算（打席結果の有無に関わらず事前に算出）
-        final_strike_count = strike_count_val + foul_count_val
-        final_ball_count = ball_count_val
+        # ★ カウント・球数の計算（OFF時は打席結果に伴う1球追加も一切行わない）
+        if enable_pitch_count:
+            final_strike_count = strike_count_val + foul_count_val
+            final_ball_count = ball_count_val
 
-        if quick_res in ["四球", "死球"]:
-            final_ball_count += 1
-        elif quick_res:
-            final_strike_count += 1
+            if quick_res in ["四球", "死球"]:
+                final_ball_count += 1
+            elif quick_res:
+                final_strike_count += 1
 
-        final_pitch_count = final_ball_count + final_strike_count
+            final_foul_count = foul_count_val
+            final_pitch_count = final_ball_count + final_strike_count
+        else:
+            final_strike_count = 0
+            final_ball_count = 0
+            final_foul_count = 0
+            final_pitch_count = 0
 
         # ★ アウト数およびチェンジ（3アウト）判定の事前計算
         dp_runner_outs = sum(
@@ -1051,7 +1098,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
         inn_df_check = today_batting_df[today_batting_df["イニング"] == inn_val] if not today_batting_df.empty else pd.DataFrame()
         existing_outs = calculate_outs(inn_df_check)
 
-        is_change = (existing_outs + add_outs) >= 3
+        is_change = inn_val.endswith(b_inning_suffix) and ((existing_outs + add_outs) >= 3)
 
         if quick_res:
             dir_str = "-".join(quick_dirs) if quick_dirs else "---"
@@ -1093,7 +1140,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                 "自責点": er_val,
                 "球数": final_pitch_count,
                 "ストライク": final_strike_count,
-                "ファールボール": foul_count_val,
+                "ファールボール": final_foul_count,
                 "ボール": final_ball_count,
                 "ランナー状況": runner_status,
                 "スコアラー": scorer,
@@ -1173,7 +1220,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                         "自責点": 0,
                         "球数": final_pitch_count if is_runner_out_change else 0,
                         "ストライク": final_strike_count if is_runner_out_change else 0,
-                        "ファールボール": foul_count_val if is_runner_out_change else 0,
+                        "ファールボール": final_foul_count if is_runner_out_change else 0,
                         "ボール": final_ball_count if is_runner_out_change else 0,
                         "スコアラー": scorer,
                         "グラウンド": final_ground
@@ -1184,13 +1231,8 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
         # --------------------------------------------------
         if is_change:
             st.session_state["persistent_runners"] = {"1b": None, "2b": None, "3b": None}
-            # ★ 3アウト時に自動的に自チームの次攻撃イニングに繰り上げる (1イニングずつ進める)
-            try:
-                curr_idx = inn_list.index(inn_val)
-                if curr_idx < len(inn_list) - 1:
-                    st.session_state["persistent_inn"] = inn_list[curr_idx + 1]
-            except ValueError:
-                pass
+            # ★ 自チーム攻撃回の次のイニングへ自動繰り上げ（相手攻撃回はスキップ）
+            st.session_state["persistent_inn"] = get_next_inning_with_suffix(inn_val, b_inning_suffix, inn_list)
         else:
             res_1b = st.session_state.get(f"runner_1b_res_{curr_counter}")
             res_2b = st.session_state.get(f"runner_2b_res_{curr_counter}")
@@ -1296,6 +1338,12 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                 st.session_state["cached_df_batting"] = updated_full_df 
                 st.session_state[cache_key] = updated_full_df
                 st.session_state["last_added_ids_batting"] = added_ids
+
+                # ★ 保存成功後にラインアップ状態を確定更新
+                for idx_u, info_u in pending_lineup_updates.items():
+                    st.session_state.setdefault("lineup_states", {})[idx_u] = info_u
+                if pending_dh_pitcher_update is not None:
+                    st.session_state["dh_pitcher_name_state"] = pending_dh_pitcher_update
                 
                 # ⭕ 直接の代入を削除し、カウンターを加算して更新
                 next_counter = curr_counter + 1
@@ -1308,8 +1356,8 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                     del st.session_state[k]
 
                 is_pa_completed = bool(quick_res and quick_res in PA_RESULTS)
-                # 💡 打席未完了であっても、3アウト（チェンジ）になった場合はカウントを引き継がずにリセットする
-                if not is_pa_completed and not is_change:
+                # 💡 打席未完了であっても、3アウト（チェンジ）になった場合やOFF時はカウントを引き継がない
+                if enable_pitch_count and not is_pa_completed and not is_change:
                     st.session_state[f"b_count_{next_counter}"] = ball_count_val
                     st.session_state[f"s_count_{next_counter}"] = strike_count_val
                     st.session_state[f"f_count_{next_counter}"] = foul_count_val
@@ -1331,18 +1379,15 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
 
     current_inn_val = st.session_state.get("persistent_inn", f"1回{b_inning_suffix}")
     
-    if not today_batting_df.empty and "イニング" in today_batting_df.columns:
+    if current_inn_val.endswith(b_inning_suffix) and not today_batting_df.empty and "イニング" in today_batting_df.columns:
         inn_df_check = today_batting_df[today_batting_df["イニング"] == current_inn_val]
         total_outs = calculate_outs(inn_df_check)
 
         if total_outs >= 3:
-            try:
-                curr_idx = inn_list.index(current_inn_val)
-                if curr_idx < len(inn_list) - 1:
-                    current_inn_val = inn_list[curr_idx + 1]
-                    st.session_state["persistent_inn"] = current_inn_val
-            except ValueError:
-                pass
+            next_inn = get_next_inning_with_suffix(current_inn_val, b_inning_suffix, inn_list)
+            if next_inn != current_inn_val:
+                current_inn_val = next_inn
+                st.session_state["persistent_inn"] = current_inn_val
 
     @st.fragment
     def batting_input_fragment():
@@ -1382,7 +1427,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
             # 📍 打順調整（オフセット）をイニング選択の下（空スペース）にコンパクト埋め込み
             offset_val = st.session_state.get('batter_offset', 0)
             st.markdown(
-                f"<div style='font-size:12px; font-weight:bold; color:#555; margin-top:6px; margin-bottom:2px; text-align:center;'>"
+                f"<div style='font-size:12px; font-weight:bold; color:#555; height:22px; line-height:22px; text-align:center;'>"
                 f"📍 打順調整 ({offset_val})</div>", 
                 unsafe_allow_html=True
             )
@@ -1407,70 +1452,99 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                 inn_df = today_batting_df[today_batting_df["イニング"] == curr_inn]
                 disp_outs = calculate_outs(inn_df) % 3
 
-            b_cnt = st.session_state.get(f"b_count_{curr_counter}", 0)
-            s_cnt = st.session_state.get(f"s_count_{curr_counter}", 0)
-            p_cnt = st.session_state.get(f"pitch_count_{curr_counter}", 0)
+            toggle_b_key = f"toggle_b_pitch_count_{curr_counter}"
+            persisted_enable = st.session_state.get("persistent_enable_pitch_count", True)
+            st.session_state[toggle_b_key] = persisted_enable
+            if not persisted_enable:
+                st.session_state[f"b_count_{curr_counter}"] = 0
+                st.session_state[f"s_count_{curr_counter}"] = 0
+                st.session_state[f"f_count_{curr_counter}"] = 0
+                st.session_state[f"pitch_count_{curr_counter}"] = 0
 
-            st.markdown(render_bso_indicator(disp_outs, b_cnt, s_cnt, p_cnt), unsafe_allow_html=True)
-
-            b_col1, b_col2, b_col3, b_col4 = st.columns([1.1, 1.1, 1.1, 0.8])
-
-            with b_col1:
-                st.markdown("<div style='font-size:12px; font-weight:bold; text-align:center; color:#22c55e;'>🟢 ボール</div>", unsafe_allow_html=True)
-                bc1, bc2 = st.columns(2)
-                with bc1:
-                    if st.button("➖", key=f"btn_b_sub_{curr_counter}", width="stretch", disabled=(b_cnt <= 0)):
-                        st.session_state[f"pitch_count_{curr_counter}"] = max(0, p_cnt - 1)
-                        st.session_state[f"b_count_{curr_counter}"] = max(0, b_cnt - 1)
-                        st.rerun()
-                with bc2:
-                    if st.button("➕", key=f"btn_b_add_{curr_counter}", width="stretch", disabled=(b_cnt >= 3)):
-                        if b_cnt < 3:
-                            st.session_state[f"pitch_count_{curr_counter}"] = p_cnt + 1
-                            st.session_state[f"b_count_{curr_counter}"] = b_cnt + 1
-                        st.rerun()
-
-            with b_col2:
-                st.markdown("<div style='font-size:12px; font-weight:bold; text-align:center; color:#eab308;'>🟡 ストライク</div>", unsafe_allow_html=True)
-                sc1, sc2 = st.columns(2)
-                with sc1:
-                    if st.button("➖", key=f"btn_s_sub_{curr_counter}", width="stretch", disabled=(s_cnt <= 0)):
-                        st.session_state[f"pitch_count_{curr_counter}"] = max(0, p_cnt - 1)
-                        st.session_state[f"s_count_{curr_counter}"] = max(0, s_cnt - 1)
-                        st.rerun()
-                with sc2:
-                    if st.button("➕", key=f"btn_s_add_{curr_counter}", width="stretch", disabled=(s_cnt >= 2)):
-                        if s_cnt < 2:
-                            st.session_state[f"pitch_count_{curr_counter}"] = p_cnt + 1
-                            st.session_state[f"s_count_{curr_counter}"] = s_cnt + 1
-                        st.rerun()
-
-            f_cnt = st.session_state.get(f"f_count_{curr_counter}", 0)
-
-            with b_col3:
-                st.markdown("<div style='font-size:12px; font-weight:bold; text-align:center; color:#6b7280;'>⚪ ファール</div>", unsafe_allow_html=True)
-                fc1, fc2 = st.columns(2)
-                with fc1:
-                    if st.button("➖", key=f"btn_f_sub_{curr_counter}", width="stretch", disabled=(f_cnt <= 0)):
-                        st.session_state[f"pitch_count_{curr_counter}"] = max(0, p_cnt - 1)
-                        st.session_state[f"f_count_{curr_counter}"] = max(0, f_cnt - 1)
-                        st.rerun()
-                with fc2:
-                    if st.button("➕", key=f"btn_f_add_{curr_counter}", width="stretch"):
-                        st.session_state[f"pitch_count_{curr_counter}"] = p_cnt + 1
-                        st.session_state[f"f_count_{curr_counter}"] = f_cnt + 1
-                        if s_cnt < 2:
-                            st.session_state[f"s_count_{curr_counter}"] = s_cnt + 1
-                        st.rerun()
-
-            with b_col4:
-                st.markdown("<div style='font-size:12px; font-weight:bold; text-align:center; color:#374151;'>リセット</div>", unsafe_allow_html=True)
-                if st.button("🔄", key=f"btn_reset_bso_{curr_counter}", width="stretch"):
+            def _sync_b_pitch_toggle():
+                val = st.session_state.get(toggle_b_key, True)
+                st.session_state["persistent_enable_pitch_count"] = val
+                if not val:
                     st.session_state[f"b_count_{curr_counter}"] = 0
                     st.session_state[f"s_count_{curr_counter}"] = 0
                     st.session_state[f"f_count_{curr_counter}"] = 0
                     st.session_state[f"pitch_count_{curr_counter}"] = 0
-                    st.rerun()
+
+            bso_col_left, bso_col_right = st.columns([2.5, 1.2], vertical_alignment="center")
+            with bso_col_right:
+                enable_pitch_count = st.toggle(
+                    "ボールカウント・球数を登録する",
+                    key=toggle_b_key,
+                    on_change=_sync_b_pitch_toggle,
+                    help="OFFにするとBSF・球数の記録を無効にし、打席結果に伴う1球追加も行いません。"
+                )
+
+            b_cnt = st.session_state.get(f"b_count_{curr_counter}", 0)
+            s_cnt = st.session_state.get(f"s_count_{curr_counter}", 0)
+            p_cnt = st.session_state.get(f"pitch_count_{curr_counter}", 0)
+
+            with bso_col_left:
+                st.markdown(render_bso_indicator(disp_outs, b_cnt, s_cnt, p_cnt, show_count=enable_pitch_count), unsafe_allow_html=True)
+
+            if enable_pitch_count:
+                b_col1, b_col2, b_col3, b_col4 = st.columns([1.1, 1.1, 1.1, 0.8])
+
+                with b_col1:
+                    st.markdown("<div style='font-size:12px; font-weight:bold; text-align:center; color:#22c55e; height:22px; line-height:22px;'>🟢 ボール</div>", unsafe_allow_html=True)
+                    bc1, bc2 = st.columns(2)
+                    with bc1:
+                        if st.button("➖", key=f"btn_b_sub_{curr_counter}", width="stretch", disabled=(b_cnt <= 0)):
+                            st.session_state[f"pitch_count_{curr_counter}"] = max(0, p_cnt - 1)
+                            st.session_state[f"b_count_{curr_counter}"] = max(0, b_cnt - 1)
+                            st.rerun()
+                    with bc2:
+                        if st.button("➕", key=f"btn_b_add_{curr_counter}", width="stretch", disabled=(b_cnt >= 3)):
+                            if b_cnt < 3:
+                                st.session_state[f"pitch_count_{curr_counter}"] = p_cnt + 1
+                                st.session_state[f"b_count_{curr_counter}"] = b_cnt + 1
+                            st.rerun()
+
+                with b_col2:
+                    st.markdown("<div style='font-size:12px; font-weight:bold; text-align:center; color:#eab308; height:22px; line-height:22px;'>🟡 ストライク</div>", unsafe_allow_html=True)
+                    sc1, sc2 = st.columns(2)
+                    with sc1:
+                        if st.button("➖", key=f"btn_s_sub_{curr_counter}", width="stretch", disabled=(s_cnt <= 0)):
+                            st.session_state[f"pitch_count_{curr_counter}"] = max(0, p_cnt - 1)
+                            st.session_state[f"s_count_{curr_counter}"] = max(0, s_cnt - 1)
+                            st.rerun()
+                    with sc2:
+                        if st.button("➕", key=f"btn_s_add_{curr_counter}", width="stretch", disabled=(s_cnt >= 2)):
+                            if s_cnt < 2:
+                                st.session_state[f"pitch_count_{curr_counter}"] = p_cnt + 1
+                                st.session_state[f"s_count_{curr_counter}"] = s_cnt + 1
+                            st.rerun()
+
+                f_cnt = st.session_state.get(f"f_count_{curr_counter}", 0)
+
+                with b_col3:
+                    st.markdown("<div style='font-size:12px; font-weight:bold; text-align:center; color:#6b7280; height:22px; line-height:22px;'>⚪ ファール</div>", unsafe_allow_html=True)
+                    fc1, fc2 = st.columns(2)
+                    with fc1:
+                        if st.button("➖", key=f"btn_f_sub_{curr_counter}", width="stretch", disabled=(f_cnt <= 0)):
+                            st.session_state[f"pitch_count_{curr_counter}"] = max(0, p_cnt - 1)
+                            st.session_state[f"f_count_{curr_counter}"] = max(0, f_cnt - 1)
+                            st.rerun()
+                    with fc2:
+                        if st.button("➕", key=f"btn_f_add_{curr_counter}", width="stretch"):
+                            st.session_state[f"pitch_count_{curr_counter}"] = p_cnt + 1
+                            st.session_state[f"f_count_{curr_counter}"] = f_cnt + 1
+                            if s_cnt < 2:
+                                st.session_state[f"s_count_{curr_counter}"] = s_cnt + 1
+                            st.rerun()
+
+                with b_col4:
+                    st.markdown("<div style='font-size:12px; font-weight:bold; text-align:center; color:#374151; height:22px; line-height:22px;'>リセット</div>", unsafe_allow_html=True)
+                    if st.button("🔄", key=f"btn_reset_bso_{curr_counter}", width="stretch"):
+                        st.session_state[f"b_count_{curr_counter}"] = 0
+                        st.session_state[f"s_count_{curr_counter}"] = 0
+                        st.session_state[f"f_count_{curr_counter}"] = 0
+                        st.session_state[f"pitch_count_{curr_counter}"] = 0
+                        st.rerun()
 
         active_orders = 9
         display_count = st.session_state.get("display_order_count", 9)
@@ -1789,20 +1863,30 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                     has_today_lineup = True
 
             if not has_today_lineup:
-                # スタメンがまだ登録されていない場合、1人でも選手が設定されていれば変更ありと判定
                 for idx_check in range(st.session_state.get("display_order_count", 9)):
                     if st.session_state.get(f"sn{idx_check}"):
                         has_lineup_change = True
                         break
+                if not has_lineup_change and st.session_state.get("sn_dh_pitcher"):
+                    has_lineup_change = True
             else:
-                # 登録済みの場合、以前の状態と変更があるか確認
                 for idx_check in range(st.session_state.get("display_order_count", 9)):
                     sn_val = st.session_state.get(f"sn{idx_check}")
                     sp_val = st.session_state.get(f"sp{idx_check}")
                     prev_state = st.session_state.get("lineup_states", {}).get(idx_check, {})
-                    if sn_val and (sn_val.split(" (")[0].strip() != prev_state.get("name") or (sp_val and sp_val != prev_state.get("pos"))):
+                    prev_name = prev_state.get("name", "")
+                    prev_pos = prev_state.get("pos", "")
+                    if sn_val:
+                        clean_sn = sn_val.split(" (")[0].strip()
+                        cur_sp = sp_val if sp_val else "－"
+                        if (prev_name and clean_sn != prev_name) or (prev_name == clean_sn and prev_pos and prev_pos != cur_sp):
+                            has_lineup_change = True
+                            break
+                if not has_lineup_change:
+                    dh_p_val = st.session_state.get("sn_dh_pitcher")
+                    prev_dh_p = st.session_state.get("dh_pitcher_name_state", "")
+                    if dh_p_val and dh_p_val.split(" (")[0].strip() != prev_dh_p:
                         has_lineup_change = True
-                        break
 
             require_dir_results = [
                 "凡退(ゴロ)", "凡退(フライ)", "単打", "二塁打", "三塁打", "本塁打",
