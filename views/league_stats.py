@@ -414,11 +414,12 @@ def render_batting_leaders(df_b, hidden_players, key_prefix, scope_label, year_l
         st.caption("打撃データがありません。")
         return
 
-    df_b_calc["選手名"] = df_b_calc[b_p_col]
+    df_b_calc["選手名"] = df_b_calc[b_p_col].astype(str).str.strip()
     df_b_calc["結果"] = df_b_calc["結果"].astype(str).str.replace(r"\s+", "", regex=True)
     df_b_calc["is_hit"] = df_b_calc["結果"].str.contains("単打|二塁打|三塁打|本塁打", na=False).astype(int)
 
-    non_ab_pattern = "四球|死球|四死球|犠打|犠飛|打撃妨害|得点|盗塁|牽制|代走|走塁|暴投|捕逸|ボーク|守備|交代"
+    # personal_stats.py と統一：「スタメン」「ベンチ」「ー」を除外パターンに追加
+    non_ab_pattern = "四球|死球|四死球|犠打|犠飛|打撃妨害|得点|盗塁|牽制|代走|走塁|暴投|捕逸|ボーク|守備|交代|スタメン|ベンチ|ー"
     is_valid = ~df_b_calc["結果"].isin(["", "nan", "None", "-"])
     is_not_excluded = ~df_b_calc["結果"].str.contains(non_ab_pattern, na=False)
     df_b_calc["is_ab"] = (is_valid & is_not_excluded).astype(int)
@@ -538,24 +539,26 @@ def render_pitching_leaders(df_p, hidden_players, key_prefix, scope_label, year_
         st.caption("投手データがありません。")
         return
 
-    df_p_calc["投手名"] = df_p_calc[p_p_col]
+    df_p_calc["投手名"] = df_p_calc[p_p_col].astype(str).str.strip()
+    if "結果" in df_p_calc.columns:
+        df_p_calc["結果"] = df_p_calc["結果"].astype(str).str.strip()
+    else:
+        df_p_calc["結果"] = ""
     if "Year" not in df_p_calc.columns:
         df_p_calc["Year"] = "不明"
 
-    # アウト数算出
-    if "アウト数" not in df_p_calc.columns or pd.to_numeric(df_p_calc["アウト数"], errors="coerce").fillna(0).sum() == 0:
-        res_str = df_p_calc["結果"].astype(str) if "結果" in df_p_calc.columns else pd.Series([""] * len(df_p_calc), index=df_p_calc.index)
-        outs = pd.Series(0, index=df_p_calc.index)
-        dp_mask = res_str.str.contains("併殺", na=False)
-        outs[dp_mask] = 2
-        normal_out_mask = (
-            res_str.str.contains("凡退|三振|犠打|犠飛|走塁死|盗塁死", na=False) &
-            ~res_str.str.contains("失策|得点|進塁|盗塁|安打|単打|二塁打|三塁打|本塁打|四球|死球|暴投|捕逸|ボーク", na=False)
-        )
-        outs[normal_out_mask] = 1
-        df_p_calc["アウト数"] = outs
-    else:
-        df_p_calc["アウト数"] = pd.to_numeric(df_p_calc["アウト数"], errors="coerce").fillna(0)
+    # personal_stats.py と統一：結果列からアウト数を正確に自動判定
+    def calc_outs_from_result(val):
+        res = str(val).strip()
+        if "併殺" in res:
+            return 2
+        if "振り逃げ" in res:
+            return 0
+        if any(k in res for k in ["凡退", "三振", "犠打", "犠飛", "走塁死", "盗塁死"]):
+            return 1
+        return 0
+
+    df_p_calc["アウト数"] = df_p_calc["結果"].apply(calc_outs_from_result)
 
     # 失点算出
     valid_p_inn = (
@@ -587,6 +590,9 @@ def render_pitching_leaders(df_p, hidden_players, key_prefix, scope_label, year_
 
     temp_bb = df_p_calc["結果"].isin(["四球", "死球"]).astype(int)
     df_p_calc["与四死球"] = df_p_calc[["与四球"]].assign(flag=temp_bb).max(axis=1)
+
+    temp_hit = df_p_calc["結果"].isin(["安打", "単打", "二塁打", "三塁打", "本塁打"]).astype(int)
+    df_p_calc["被安打"] = df_p_calc[["被安打"]].assign(flag=temp_hit).max(axis=1)
 
     date_series = df_p_calc["DateStr"].fillna("") if "DateStr" in df_p_calc.columns else ""
     opp_series = df_p_calc["対戦相手"].astype(str) if "対戦相手" in df_p_calc.columns else ""
@@ -700,7 +706,7 @@ def render_stats_section(df_b, df_p, hidden_players, key_prefix, scope_label, em
 
 
 def show_league_stats():
-    st.markdown("### 🌐 リーグ戦績・他チーム比較")
+    st.markdown("### 🌐 リーグ戦績")
 
     df_all_b, df_all_p, hidden_players = load_all_teams_data()
 

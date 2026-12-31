@@ -825,41 +825,8 @@ def show_analysis_page(df_batting, df_pitching):
                     df_p_detail["is_hit"] = df_p_detail["結果"].astype(str).str.contains("単打|二塁打|三塁打|本塁打", na=False).astype(int)
                     df_p_detail["is_bb"] = df_p_detail["結果"].astype(str).str.contains("四球|死球|四死球", na=False).astype(int)
 
-            t_ab = df_b_detail["is_ab"].sum() if not df_b_detail.empty and "is_ab" in df_b_detail.columns else 0
-            t_hit = df_b_detail["is_hit"].sum() if not df_b_detail.empty and "is_hit" in df_b_detail.columns else 0
-            team_avg = t_hit / t_ab if t_ab > 0 else 0.0
-
-            tp_ab = df_p_detail["is_ab"].sum() if not df_p_detail.empty and "is_ab" in df_p_detail.columns else 0
-            tp_hit = df_p_detail["is_hit"].sum() if not df_p_detail.empty and "is_hit" in df_p_detail.columns else 0
-            team_p_avg = tp_hit / tp_ab if tp_ab > 0 else 0.0
-
-            single_out_list = [
-                "三振", "凡退(ゴロ)", "凡退(フライ)", "ゴロ", "フライ", "ライナー",
-                "犠打(ゴロ)", "犠打(フライ)", "犠打", "犠飛",
-                "牽制死", "盗塁死", "走塁死", "振り逃げ三振"
-            ]
-
-            if not df_p_detail.empty and "結果" in df_p_detail.columns:
-                res_s = df_p_detail["結果"].astype(str).str.strip()
-                s_outs = len(df_p_detail[res_s.isin(single_out_list)])
-                d_outs = len(df_p_detail[res_s == "併殺打"]) * 2
-                t_outs = len(df_p_detail[res_s == "三重殺"]) * 3
-                outs_sum = s_outs + d_outs + t_outs
-            else:
-                outs_sum = pd.to_numeric(df_p_detail.get("アウト数", 0), errors='coerce').fillna(0).sum() if not df_p_detail.empty and "アウト数" in df_p_detail.columns else 0
-
-            ip_val = outs_sum / 3.0
-            run_col = "自責点" if "自責点" in df_p_detail.columns else ("失点" if "失点" in df_p_detail.columns else None)
-            er_sum = pd.to_numeric(df_p_detail[run_col], errors='coerce').fillna(0).sum() if not df_p_detail.empty and run_col else 0
-            team_era = (er_sum * 7) / ip_val if ip_val > 0 else 0.0
-
-            tm1, tm2, tm3 = st.columns(3)
-            tm1.metric("チーム打率", f"{team_avg:.3f}")
-            tm2.metric("チーム被打率", f"{team_p_avg:.3f}")
-            tm3.metric("チーム防御率", f"{team_era:.2f}")
-
-            st.write("")
-            st.divider()
+            # チーム打率・チーム被打率・チーム防御率の計算・表示は削除
+            # （このすぐ下が `st.markdown("##### チーム打球傾向 (アウトの内訳)")` になります）
 
             st.markdown("##### チーム打球傾向 (アウトの内訳)")
             if not df_b_detail.empty and "結果" in df_b_detail.columns:
@@ -1134,41 +1101,36 @@ def show_analysis_page(df_batting, df_pitching):
                             st.divider()
 
                             st.markdown(f"#### {fmt_player_name(target_b_player, STATS_NUMBERS)} の打球傾向（方向×種類）")
-
-                            def show_player_direction_chart(data_df, title_label):
-                                if "打球方向" not in data_df.columns:
-                                    return
-                                valid_df = data_df[
-                                    data_df["打球方向"].notna() & 
-                                    (~data_df["打球方向"].astype(str).str.strip().isin(["", "nan", "---"])) &
-                                    (~data_df["打球種類"].isin(["その他", "非打球"]))
-                                ].copy()
-                                
-                                if not valid_df.empty:
-                                    valid_df["方向"] = valid_df["打球方向"].astype(str).str.strip()
-                                    dir_counts = valid_df.groupby(["方向", "打球種類"]).size().reset_index(name="数")
-
-                                    bar_dir = alt.Chart(dir_counts).mark_bar().encode(
-                                        x=alt.X("方向:N", sort=pos_order, title="ポジション", axis=alt.Axis(labelAngle=0)),
-                                        y=alt.Y("数:Q", title="打球数"),
-                                        color=alt.Color("打球種類:N", scale=hit_type_color_scale),
-                                        tooltip=["方向", "打球種類", "数"]
-                                    ).properties(height=250)
-                                    st.altair_chart(bar_dir, width="stretch")
-                                else:
-                                    st.caption(f"（{title_label} の方向データはありません）")
-
                             st.markdown("**■ 全体 (安打・凡退含む)**")
-                            show_player_direction_chart(my_b, "全体")
 
-                            hit_results = ["単打", "二塁打", "三塁打", "本塁打"]
-                            out_results = ["凡退(ゴロ)", "凡退(フライ)", "併殺打", "野選", "失策", "失策(ゴロ)", "失策(フライ)", "悪送球", "落球"]
-                            st.markdown("**■ 安打時**")
-                            show_player_direction_chart(
-                                my_b[my_b["結果"].isin(hit_results)], "安打時")
-                            st.markdown("**■ 凡退・失策時**")
-                            show_player_direction_chart(
-                                my_b[my_b["結果"].isin(out_results)], "凡退時")
+                            if "打球方向" in my_b.columns and "打球種類" in my_b.columns:
+                                valid_df = my_b[
+                                    my_b["打球方向"].notna() &
+                                    (~my_b["打球方向"].astype(str).str.strip().isin(["", "nan", "None", "-", "—", "―", "---"])) &
+                                    (~my_b["打球種類"].isin(["その他", "非打球"]))
+                                ].copy()
+
+                                if not valid_df.empty:
+                                    # 「投-二」などの連結表記は先頭ポジションに統一
+                                    valid_df["方向"] = valid_df["打球方向"].astype(str).str.strip().apply(lambda x: x.split("-")[0].split("—")[0].strip())
+                                    valid_df = valid_df[valid_df["方向"].isin(pos_order)]
+
+                                    if not valid_df.empty:
+                                        dir_counts = valid_df.groupby(["方向", "打球種類"]).size().reset_index(name="数")
+
+                                        bar_dir = alt.Chart(dir_counts).mark_bar().encode(
+                                            x=alt.X("方向:N", sort=pos_order, title="ポジション", axis=alt.Axis(labelAngle=0)),
+                                            y=alt.Y("数:Q", title="打球数"),
+                                            color=alt.Color("打球種類:N", scale=hit_type_color_scale),
+                                            tooltip=["方向", "打球種類", "数"]
+                                        ).properties(height=250)
+                                        st.altair_chart(bar_dir, width="stretch")
+                                    else:
+                                        st.caption("（全体 の有効な方向データはありません）")
+                                else:
+                                    st.caption("（全体 の方向データはありません）")
+                            else:
+                                st.caption("（全体 の方向データはありません）")
 
                             st.divider()
                             st.markdown(
@@ -1403,55 +1365,35 @@ def show_analysis_page(df_batting, df_pitching):
                             st.divider()
                             
                             st.markdown(f"#### {fmt_player_name(target_p_player, STATS_NUMBERS)} の打たせた打球方向と種類")
-                            if "打球方向" in my_p.columns:
-                                safe_pos_order = ["投", "捕", "一", "二", "三", "遊", "左", "中", "右"]
+                            st.markdown("**■ 全体 (安打・凡退含む)**")
 
-                                # 💡 ハイフン・ダッシュ類（-, —, ―, --- 等）や空欄を除外
+                            if "打球方向" in my_p.columns and "打球種類" in my_p.columns:
                                 valid_p_df = my_p[
-                                    my_p["打球方向"].notna() & 
-                                    (~my_p["打球方向"].astype(str).str.strip().isin(["", "nan", "None", "-", "—", "―", "---"]))
+                                    my_p["打球方向"].notna() &
+                                    (~my_p["打球方向"].astype(str).str.strip().isin(["", "nan", "None", "-", "—", "―", "---"])) &
+                                    (~my_p["打球種類"].isin(["その他", "非打球"]))
                                 ].copy()
-                                
+
                                 if not valid_p_df.empty:
                                     # 先頭のポジション名を抽出（例: "投-中" -> "投"）
-                                    valid_p_df["方向"] = valid_p_df["打球方向"].astype(str).str.strip().apply(lambda x: x.split("-")[0].split("—")[0])
-                                    
-                                    # 💡 正規ポジション（投・捕・一・二・三・遊・左・中・右）のみに絞り込む
-                                    valid_p_df = valid_p_df[valid_p_df["方向"].isin(safe_pos_order)]
+                                    valid_p_df["方向"] = valid_p_df["打球方向"].astype(str).str.strip().apply(lambda x: x.split("-")[0].split("—")[0].strip())
+                                    # 正規ポジション（投・捕・一・二・三・遊・左・中・右）のみに絞り込む
+                                    valid_p_df = valid_p_df[valid_p_df["方向"].isin(pos_order)]
 
                                     if not valid_p_df.empty:
-                                        if "打球種類" not in valid_p_df.columns:
-                                            valid_p_df["打球種類"] = "その他"
-                                            
-                                        def determine_hit_type(res, current_type):
-                                            res_s = str(res)
-                                            if "本塁打" in res_s: return "本塁打"
-                                            if "二塁打" in res_s or "三塁打" in res_s: return "長打"
-                                            if "単打" in res_s or "安打" in res_s: return "単打"
-                                            if current_type != "その他" and pd.notna(current_type) and current_type != "":
-                                                return current_type 
-                                            if "ゴロ" in res_s: return "ゴロ"
-                                            if "フライ" in res_s or "飛" in res_s: return "フライ"
-                                            if "直" in res_s or "ライナー" in res_s: return "ライナー"
-                                            return "その他"
-                                            
-                                        valid_p_df["打球種類"] = valid_p_df.apply(lambda row: determine_hit_type(row.get("結果", ""), row.get("打球種類")), axis=1)
                                         p_indiv_dir_counts = valid_p_df.groupby(["方向", "打球種類"]).size().reset_index(name="数")
-                                        
+
                                         bar_p_dir_indiv = alt.Chart(p_indiv_dir_counts).mark_bar().encode(
-                                            x=alt.X("方向:N", sort=safe_pos_order, title="ポジション", axis=alt.Axis(labelAngle=0)),
+                                            x=alt.X("方向:N", sort=pos_order, title="ポジション", axis=alt.Axis(labelAngle=0)),
                                             y=alt.Y("数:Q", title="打球数"),
-                                            color=alt.Color("打球種類:N", scale=alt.Scale(
-                                                domain=["ゴロ", "フライ", "ライナー", "単打", "長打", "本塁打", "その他"], 
-                                                range=["#eab308", "#3b82f6", "#22c55e", "#ef4444", "#a855f7", "#ec4899", "#9ca3af"]
-                                            )),
+                                            color=alt.Color("打球種類:N", scale=hit_type_color_scale),
                                             tooltip=["方向", "打球種類", "数"]
                                         ).properties(height=250)
                                         st.altair_chart(bar_p_dir_indiv, width="stretch")
                                     else:
-                                        st.caption("有効な打球方向のデータがありません。")
+                                        st.caption("（全体 の有効な方向データはありません）")
                                 else:
-                                    st.caption("打球方向のデータがありません。")
+                                    st.caption("（全体 の方向データはありません）")
                             else:
                                 st.caption("打球方向の列が見つかりません。")
                                 
