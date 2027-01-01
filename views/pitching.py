@@ -1435,6 +1435,8 @@ def show_pitching_page(df_batting: pd.DataFrame, df_pitching: pd.DataFrame, sele
                         return True
                 return False
 
+            invalid_player_names = {"nan", "None", "", "－", "ー", "未選択", "なし", "不明"}
+
             def get_player_by_position(target_pos):
                 if not target_pos:
                     return ""
@@ -1448,14 +1450,14 @@ def show_pitching_page(df_batting: pd.DataFrame, df_pitching: pd.DataFrame, sele
                                 p_name = v.get("name", "")
                                 if p_pos and p_name and is_same_pos(p_pos, target_pos):
                                     clean_n = clean_player_name(p_name)
-                                    if clean_n and clean_n not in ["nan", "None", "", "－"]:
+                                    if clean_n not in invalid_player_names:
                                         return clean_n
                         for i in range(20):
                             p_pos = data.get(f"pos_{i}", "")
                             p_name = data.get(f"name_{i}", "")
                             if p_pos and p_name and is_same_pos(p_pos, target_pos):
                                 clean_n = clean_player_name(p_name)
-                                if clean_n and clean_n not in ["nan", "None", "", "－"]:
+                                if clean_n not in invalid_player_names:
                                     return clean_n
 
                 display_count = st.session_state.get("display_order_count", 20)
@@ -1464,7 +1466,7 @@ def show_pitching_page(df_batting: pd.DataFrame, df_pitching: pd.DataFrame, sele
                     p_name = st.session_state.get(f"sn{i}", "")
                     if p_pos and p_name and is_same_pos(p_pos, target_pos):
                         clean_n = clean_player_name(p_name)
-                        if clean_n and clean_n not in ["nan", "None", "", "－"]:
+                        if clean_n not in invalid_player_names:
                             return clean_n
 
                 if not today_batting_df.empty:
@@ -1477,21 +1479,22 @@ def show_pitching_page(df_batting: pd.DataFrame, df_pitching: pd.DataFrame, sele
                             if not matched.empty:
                                 for name_val in reversed(matched[b_col_p].dropna().tolist()):
                                     clean_n = clean_player_name(name_val)
-                                    if clean_n and clean_n not in ["nan", "None", "", "－"]:
+                                    if clean_n not in invalid_player_names:
                                         return clean_n
 
                 if is_same_pos(target_pos, "投"):
                     dh_p = st.session_state.get("sn_dh_pitcher", "")
                     if dh_p:
                         clean_n = clean_player_name(dh_p)
-                        if clean_n and clean_n not in ["nan", "None", "", "－"]:
+                        if clean_n not in invalid_player_names:
                             return clean_n
 
                 return ""
 
             def_pitcher = get_player_by_position("投")
             if not def_pitcher:
-                def_pitcher = str(st.session_state.get("shared_starting_pitcher", ""))
+                fallback_p = clean_player_name(st.session_state.get("shared_starting_pitcher", ""))
+                def_pitcher = "" if fallback_p in invalid_player_names else fallback_p
 
             matched_p = next(
                 (p for p in ALL_PLAYERS if clean_player_name(p) == def_pitcher.strip() or p == def_pitcher),

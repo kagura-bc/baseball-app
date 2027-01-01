@@ -315,13 +315,21 @@ def render_today_pitching_analysis(df_batting, df_pitching, target_date_str, mat
 
     clean_all_players = set([clean_name(p) for p in all_players if p])
 
+    invalid_pitchers = {"", "nan", "None", "不明", "未選択", "なし", "ー", "－"}
+
     p_pitchers = []
     if not today_p_df.empty and "投手名" in today_p_df.columns:
-        p_pitchers = [p for p in today_p_df["投手名"].dropna().astype(str).tolist() if clean_name(p) not in ["", "nan", "None", "不明"]]
+        p_pitchers = [
+            p for p in today_p_df["投手名"].dropna().astype(str).tolist()
+            if clean_name(p) not in invalid_pitchers
+        ]
 
     b_pitchers = []
     if not today_b_df.empty and "投手名" in today_b_df.columns:
-        b_pitchers = [p for p in today_b_df["投手名"].dropna().astype(str).tolist() if clean_name(p) not in ["", "nan", "None", "不明"]]
+        b_pitchers = [
+            p for p in today_b_df["投手名"].dropna().astype(str).tolist()
+            if clean_name(p) not in invalid_pitchers
+        ]
 
     all_pitcher_names = []
     seen_clean = set()
