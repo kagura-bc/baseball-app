@@ -686,6 +686,30 @@ def show_pitching_page(df_batting: pd.DataFrame, df_pitching: pd.DataFrame, sele
     if "opp_dh_pitcher_name_state" in st.session_state and "opp_sn_dh_pitcher" not in st.session_state:
         st.session_state["opp_sn_dh_pitcher"] = st.session_state["opp_dh_pitcher_name_state"]
 
+    # ★ チーム共有タブから渡されたオーダーを、ウィジェット描画前に反映する
+    if "pending_opp_order_data" in st.session_state:
+        pending = st.session_state.pop("pending_opp_order_data")
+        starters = pending["starters"]
+        bench_players = pending["bench_players"]
+        opp_name = pending["opp_name"]
+
+        st.session_state["opp_batter_count"] = max(9, len(starters))
+
+        for idx, s in enumerate(starters):
+            st.session_state[f"opp_sp_{idx}"] = s["pos"]
+            st.session_state[f"opp_sn_{idx}"] = s["name"]
+
+        for idx in range(len(starters), 20):
+            st.session_state.pop(f"opp_sp_{idx}", None)
+            st.session_state.pop(f"opp_sn_{idx}", None)
+
+        st.session_state["persistent_opp_bench"] = bench_players
+        st.session_state["opp_bench_selection_widget"] = bench_players
+
+        st.success(
+            f"✅ {opp_name} のオーダー（スタメン {len(starters)}名 ＋ ベンチ控え {len(bench_players)}名）を反映しました！控え選手は選手選択肢から選択可能です。"
+        )
+
     # 🏃 走者・相手選手選択用リスト（opp_player_options）を上位スコープで事前に構築
     default_opp_players = [f"選手{i}" for i in range(1, 21)]
     opp_player_options = []

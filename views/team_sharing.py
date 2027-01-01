@@ -276,7 +276,7 @@ def show_team_sharing_tab():
                             type="primary",
                             width="stretch",
                             key="btn_apply_opp_order",
-                        ):
+                            ):
                             valid_positions = ["投", "捕", "一", "二", "三", "遊", "左", "中", "右", "指"]
 
                             starters = []
@@ -296,22 +296,13 @@ def show_team_sharing_tab():
                                         "name": name_str
                                     })
 
-                            st.session_state["opp_batter_count"] = max(9, len(starters))
-
-                            for idx, s in enumerate(starters):
-                                st.session_state[f"opp_sp_{idx}"] = s["pos"]
-                                st.session_state[f"opp_sn_{idx}"] = s["name"]
-
-                            for idx in range(len(starters), 20):
-                                st.session_state.pop(f"opp_sp_{idx}", None)
-                                st.session_state.pop(f"opp_sn_{idx}", None)
-
-                            st.session_state["persistent_opp_bench"] = bench_players
-                            st.session_state["opp_bench_selection_widget"] = bench_players
-
-                            st.success(
-                                f"✅ {selected_opp} のオーダー（スタメン {len(starters)}名 ＋ ベンチ控え {len(bench_players)}名）を反映しました！控え選手は選手選択肢から選択可能です。"
-                            )
+                            # ウィジェットのkeyを直接書き換えず、一時保存用のキーに退避して再実行する
+                            st.session_state["pending_opp_order_data"] = {
+                                "starters": starters,
+                                "bench_players": bench_players,
+                                "opp_name": selected_opp,
+                            }
+                            st.rerun()
 
                     if "fetched_opp_players" in st.session_state:
                         st.write("---")
