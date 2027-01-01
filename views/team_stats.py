@@ -1197,25 +1197,51 @@ def show_team_stats(df_batting, df_pitching):
                                         except (ValueError, TypeError):
                                             b_idx = f"{raw_b_idx}番" if raw_b_idx != "?" else "?"
 
-                                    raw_res = str(row.get('結果', '')).strip()
-                                    pos_str = str(row.get('打球方向', '')) or str(row.get('守備位置', ''))
+                                    raw_res = str(row.get("結果", "")).strip()
+                                    invalid_vals = {"", "nan", "None", "---", "ー", "―"}
+                                    raw_dir = str(row.get("打球方向", "")).strip()
+                                    raw_pos = str(row.get("守備位置", "")).strip()
+                                    pos_str = (
+                                        raw_dir
+                                        if raw_dir not in invalid_vals
+                                        else (raw_pos if raw_pos not in invalid_vals else "")
+                                    )
 
-                                    if raw_res in ["得点", "本塁打"]:
+                                    if raw_res == "得点":
                                         formatted_pit = "<span style='color: #dc2626; font-weight: bold; background-color: #fee2e2; padding: 2px 8px; border-radius: 4px;'>💥 失点（相手ホームイン）</span>"
                                     else:
-                                        runs = pd.to_numeric(row.get('失点', 0), errors='coerce')
+                                        rbi_num = pd.to_numeric(row.get("打点", 0), errors="coerce")
+                                        rbi_val = int(rbi_num) if pd.notna(rbi_num) and rbi_num > 0 else 0
+                                        runs = pd.to_numeric(row.get("失点", 0), errors="coerce")
                                         runs_val = int(runs) if pd.notna(runs) and runs > 0 else 0
 
-                                        core_pit = f"{pos_str}{raw_res}" if pos_str and pos_str not in ["nan", "None"] else raw_res
+                                        core_pit = f"{pos_str}{raw_res}" if pos_str else raw_res
                                         is_hit_pit = raw_res in ["単打", "二塁打", "三塁打", "本塁打", "安打"]
 
-                                        if is_hit_pit:
-                                            formatted_pit = f"<span style='color: #dc2626; font-weight: bold;'>{core_pit} (失点{runs_val})</span>" if runs_val > 0 else f"<span style='color: #2563eb; font-weight: bold;'>{core_pit}</span>"
+                                        if raw_res == "本塁打":
+                                            detail_label = (
+                                                f"（打点{rbi_val}）"
+                                                if rbi_val > 0
+                                                else (f" (失点{runs_val})" if runs_val > 0 else "")
+                                            )
+                                            formatted_pit = f"<span style='color: #dc2626; font-weight: bold;'>{core_pit}{detail_label}</span>"
+                                        elif is_hit_pit:
+                                            if runs_val > 0:
+                                                formatted_pit = f"<span style='color: #dc2626; font-weight: bold;'>{core_pit} (失点{runs_val})</span>"
+                                            elif rbi_val > 0:
+                                                formatted_pit = f"<span style='color: #dc2626; font-weight: bold;'>{core_pit}（打点{rbi_val}）</span>"
+                                            else:
+                                                formatted_pit = f"<span style='color: #2563eb; font-weight: bold;'>{core_pit}</span>"
                                         else:
-                                            formatted_pit = f"{core_pit} <span style='color: #dc2626; font-weight: bold;'>💥失点{runs_val}</span>" if runs_val > 0 else core_pit
+                                            if runs_val > 0:
+                                                formatted_pit = f"{core_pit} <span style='color: #dc2626; font-weight: bold;'>💥失点{runs_val}</span>"
+                                            elif rbi_val > 0:
+                                                formatted_pit = f"{core_pit} ・ <span style='color: #dc2626; font-weight: bold;'>打点{rbi_val}</span>"
+                                            else:
+                                                formatted_pit = core_pit
 
-                                        fielder_str = str(row.get('処理野手', ''))
-                                        if fielder_str and fielder_str not in ["nan", "None", ""]:
+                                        fielder_str = str(row.get("処理野手", "")).strip()
+                                        if fielder_str not in invalid_vals:
                                             formatted_pit += f" [{fielder_str}]"
 
                                     pitcher_disp_name = row.get("投手名", row.get("選手名", ""))
