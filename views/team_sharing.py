@@ -1,50 +1,63 @@
-import re
 import pandas as pd
-from config.settings import SPREADSHEET_URL, TARGET_COLUMNS
-from streamlit_gsheets import GSheetsConnection
 import streamlit as st
+from config.settings import SPREADSHEET_URL, TARGET_COLUMNS
+from utils.db import (
+    clear_game_data_cache,
+    get_connection,
+    read_sheet_with_retry,
+    update_sheet_with_retry,
+)
+from utils.players import get_active_players
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _fetch_next_order(target_url: str) -> pd.DataFrame:
+    conn = get_connection()
+    return read_sheet_with_retry(conn, target_url, "次戦オーダー", ttl=0)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _fetch_opp_master(master_url: str) -> pd.DataFrame:
+    conn = get_connection()
+    return read_sheet_with_retry(conn, master_url, "相手チーム登録", ttl=0)
 
 
 def show_team_sharing_tab():
     """試合入力ページ内に埋め込むデータ共有タブ関数"""
     st.markdown("### 🤝 チーム間データ共有・連携")
 
-    # 💡 ログイン中チームのスプレッドシートURLを取得（未設定時はデフォルト）
-    my_url = st.session_state.get("my_spreadsheet_url", SPREADSHEET_URL)
-    conn = st.connection("gsheets", type=GSheetsConnection)
+    # ログイン中チームのスプレッドシートURLを取得（未設定時はデフォルト）
+    my_url = str(st.session_state.get("my_spreadsheet_url", SPREADSHEET_URL)).strip() or SPREADSHEET_URL
+    conn = get_connection()
 
-    # 💡 新規チーム登録タブ(tab3)を削除し、2タブ構成に変更
-    tab1, tab2 = st.tabs([
-        "🎯 自チームの次戦オーダー登録",
-        "📥 相手チームのオーダー取得・連携",
-    ])
+    sharing_sub = st.radio(
+        "データ共有メニュー",
+        [
+            "🎯 自チームの次戦オーダー登録",
+            "📥 相手チームのオーダー取得・連携",
+        ],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="sharing_sub_tab",
+    )
 
     # ==========================================
     # タブ1: 自チームの次戦オーダー登録・保存
     # ==========================================
-    with tab1:
+    if sharing_sub == "🎯 自チームの次戦オーダー登録":
         st.info(
             "ここで登録・保存したスタメンおよびベンチ入り選手（控え）情報が、対戦時に相手チーム（ホスト）の画面へ共有されます。"
         )
 
         try:
-            df_my_players = conn.read(
-                spreadsheet=my_url, worksheet="選手登録", ttl=0
-            )
-            if "オーダー非表示" in df_my_players.columns:
-                df_my_players = df_my_players[df_my_players["オーダー非表示"] != True]
-
-            player_list = (
-                df_my_players["選手名"].dropna().tolist()
-                if "選手名" in df_my_players.columns
-                else []
-            )
-            player_num_map = {}
-            if "背番号" in df_my_players.columns:
-                for _, r in df_my_players.iterrows():
-                    num_str = str(int(r["背番号"])) if pd.notna(r["背番号"]) else ""
-                    player_num_map[r["選手名"]] = num_str
-
+            fetched_players, fetched_numbers = get_active_players(spreadsheet_url=my_url)
+            player_list = [str(p).split(" (")[0].strip() for p in fetched_players if str(p).strip()]
+            player_num_map = {
+                str(k).split(" (")[0].strip(): str(v).strip()
+                for k, v in fetched_numbers.items()
+            }
+            if not player_list:
+                st.warning("「選手登録」シートに有効な選手データが見つかりませんでした。")
         except Exception as e:
             st.error(f"「選手登録」シートの読み込みに失敗しました: {e}")
             player_list = []
@@ -55,9 +68,7 @@ def show_team_sharing_tab():
         ]
 
         try:
-            df_existing_order = conn.read(
-                spreadsheet=my_url, worksheet="次戦オーダー", ttl=0
-            )
+            df_existing_order = _fetch_next_order(my_url)
         except Exception:
             df_existing_order = pd.DataFrame()
 
@@ -167,9 +178,8 @@ def show_team_sharing_tab():
                     df_save["打順"] = df_save["打順"].astype(str)
 
                 try:
-                    conn.update(
-                        spreadsheet=my_url, worksheet="次戦オーダー", data=df_save
-                    )
+                    update_sheet_with_retry(conn, my_url, "次戦オーダー", df_save)
+                    _fetch_next_order.clear()
                     st.success("✅ 次戦オーダー（スタメン＋控え）を正常に保存しました！")
                     st.rerun()
                 except Exception as e:
@@ -178,15 +188,13 @@ def show_team_sharing_tab():
     # ==========================================
     # タブ2: 相手チームのオーダー取得・連携
     # ==========================================
-    with tab2:
+    elif sharing_sub == "📥 相手チームのオーダー取得・連携":
         st.info(
             "対戦相手のチームを選択し、相手のスプレッドシートにある「次戦オーダー」を取得して成績入力ページへ連携できます。"
         )
 
         try:
-            df_opp_master = conn.read(
-                spreadsheet=SPREADSHEET_URL, worksheet="相手チーム登録", ttl=0
-            )
+            df_opp_master = _fetch_opp_master(SPREADSHEET_URL)
         except Exception as e:
             df_opp_master = pd.DataFrame()
             st.error(f"「相手チーム登録」シートの読み込みに失敗しました: {e}")
@@ -208,8 +216,8 @@ def show_team_sharing_tab():
                         url_col = col
                         break
 
-                if url_col and pd.notna(row_data[url_col]):
-                    target_url = row_data[url_col]
+                if url_col and pd.notna(row_data[url_col]) and str(row_data[url_col]).strip():
+                    target_url = str(row_data[url_col]).strip()
                     st.success(
                         f"対戦相手 **{selected_opp}** のスプレッドシートURLを特定しました！"
                     )
@@ -225,10 +233,8 @@ def show_team_sharing_tab():
                         ):
                             try:
                                 with st.spinner(f"{selected_opp} のオーダーを取得中..."):
-                                    df_opp_order = conn.read(
-                                        spreadsheet=target_url,
-                                        worksheet="次戦オーダー",
-                                        ttl=0,
+                                    df_opp_order = read_sheet_with_retry(
+                                        conn, target_url, "次戦オーダー", ttl=0
                                     )
 
                                 st.session_state["fetched_opp_order"] = df_opp_order
@@ -248,11 +254,12 @@ def show_team_sharing_tab():
                         ):
                             try:
                                 with st.spinner(f"{selected_opp} の全選手名簿を取得中..."):
-                                    df_opp_players = conn.read(
-                                        spreadsheet=target_url, worksheet="選手登録", ttl=0
+                                    df_opp_players = read_sheet_with_retry(
+                                        conn, target_url, "選手登録", ttl=0
                                     )
 
                                 st.session_state["fetched_opp_players"] = df_opp_players
+                                st.session_state["fetched_opp_players_name"] = selected_opp
                                 st.success(
                                     f"**{selected_opp}** の「全選手登録」取得成功！"
                                 )
@@ -304,7 +311,14 @@ def show_team_sharing_tab():
                             }
                             st.rerun()
 
-                    if "fetched_opp_players" in st.session_state:
+                    if "pending_opp_order_data" in st.session_state:
+                        p_name = st.session_state["pending_opp_order_data"].get("opp_name", "")
+                        st.info(f"✅ {p_name} のオーダー反映を予約しました。「🔥 投手成績入力」タブを開くと反映されます。")
+
+                    if (
+                        "fetched_opp_players" in st.session_state
+                        and st.session_state.get("fetched_opp_players_name") == selected_opp
+                    ):
                         st.write("---")
                         st.markdown(f"#### 👥 {selected_opp} の「全選手登録」")
                         st.dataframe(
@@ -329,39 +343,56 @@ def share_match_data_to_opponent(conn, host_team_name, target_opp, match_date_st
     """
     try:
         # 1. マスターシート（相手チーム登録）から相手チームのスプレッドシートURLを取得
-        df_opp_master = conn.read(spreadsheet=SPREADSHEET_URL, worksheet="相手チーム登録", ttl=0)
-        
+        df_opp_master = _fetch_opp_master(SPREADSHEET_URL)
+
         url_col = None
         for col in ["spreadsheet_url", "スプレッドシートURL", "URL"]:
             if col in df_opp_master.columns:
                 url_col = col
                 break
 
-        if df_opp_master.empty or not url_col or target_opp not in df_opp_master["チーム名"].values:
+        if df_opp_master.empty or not url_col or "チーム名" not in df_opp_master.columns:
             return False, f"「相手チーム登録」シートに **{target_opp}** のスプレッドシートURLが登録されていません。"
 
-        opp_row = df_opp_master[df_opp_master["チーム名"] == target_opp].iloc[0]
-        opp_sheet_url = opp_row[url_col]
+        matched_rows = df_opp_master[
+            df_opp_master["チーム名"].astype(str).str.strip() == str(target_opp).strip()
+        ]
+        if matched_rows.empty:
+            return False, f"「相手チーム登録」シートに **{target_opp}** のスプレッドシートURLが登録されていません。"
 
-        if not opp_sheet_url or pd.isna(opp_sheet_url):
+        opp_sheet_url = str(matched_rows.iloc[0][url_col]).strip() if pd.notna(matched_rows.iloc[0][url_col]) else ""
+        if not opp_sheet_url:
             return False, f"**{target_opp}** のスプレッドシートURLが空欄です。"
 
         # 2. 相手チームのスプレッドシートから現在のデータ（打撃・投手）を取得
-        df_opp_bat = conn.read(spreadsheet=opp_sheet_url, worksheet="打撃成績", ttl=0)
-        df_opp_pit = conn.read(spreadsheet=opp_sheet_url, worksheet="投手成績", ttl=0)
+        df_opp_bat = read_sheet_with_retry(conn, opp_sheet_url, "打撃成績", ttl=0)
+        df_opp_pit = read_sheet_with_retry(conn, opp_sheet_url, "投手成績", ttl=0)
 
         # 3. 相手シートの現在の最大IDを取得（ID列の自動採番用）
-        max_bat_id = int(pd.to_numeric(df_opp_bat["ID"], errors='coerce').max()) if not df_opp_bat.empty and "ID" in df_opp_bat.columns and pd.notna(pd.to_numeric(df_opp_bat["ID"], errors='coerce').max()) else 0
-        max_pit_id = int(pd.to_numeric(df_opp_pit["ID"], errors='coerce').max()) if not df_opp_pit.empty and "ID" in df_opp_pit.columns and pd.notna(pd.to_numeric(df_opp_pit["ID"], errors='coerce').max()) else 0
+        max_bat_id = int(pd.to_numeric(df_opp_bat["ID"], errors="coerce").max()) if not df_opp_bat.empty and "ID" in df_opp_bat.columns and pd.notna(pd.to_numeric(df_opp_bat["ID"], errors="coerce").max()) else 0
+        max_pit_id = int(pd.to_numeric(df_opp_pit["ID"], errors="coerce").max()) if not df_opp_pit.empty and "ID" in df_opp_pit.columns and pd.notna(pd.to_numeric(df_opp_pit["ID"], errors="coerce").max()) else 0
 
         # 4. 既存の同試合データが存在する場合は削除（二重送信・再送信時の上書き対策）
+        target_dt = pd.to_datetime(match_date_str, errors="coerce")
+        target_date_str = target_dt.strftime("%Y-%m-%d") if pd.notna(target_dt) else str(match_date_str).strip()
+        host_clean = str(host_team_name).strip()
+        type_clean = str(match_type).strip()
+
         if not df_opp_bat.empty and "日付" in df_opp_bat.columns:
-            df_opp_bat["_d"] = pd.to_datetime(df_opp_bat["日付"], errors='coerce').dt.strftime('%Y-%m-%d')
-            df_opp_bat = df_opp_bat[~((df_opp_bat["_d"] == match_date_str) & (df_opp_bat["対戦相手"] == host_team_name) & (df_opp_bat["試合種別"] == match_type))].drop(columns=["_d"])
+            bat_d = pd.to_datetime(df_opp_bat["日付"], errors="coerce").dt.strftime("%Y-%m-%d")
+            df_opp_bat = df_opp_bat[~(
+                (bat_d == target_date_str)
+                & (df_opp_bat["対戦相手"].astype(str).str.strip() == host_clean)
+                & (df_opp_bat["試合種別"].astype(str).str.strip() == type_clean)
+            )].copy()
 
         if not df_opp_pit.empty and "日付" in df_opp_pit.columns:
-            df_opp_pit["_d"] = pd.to_datetime(df_opp_pit["日付"], errors='coerce').dt.strftime('%Y-%m-%d')
-            df_opp_pit = df_opp_pit[~((df_opp_pit["_d"] == match_date_str) & (df_opp_pit["対戦相手"] == host_team_name) & (df_opp_pit["試合種別"] == match_type))].drop(columns=["_d"])
+            pit_d = pd.to_datetime(df_opp_pit["日付"], errors="coerce").dt.strftime("%Y-%m-%d")
+            df_opp_pit = df_opp_pit[~(
+                (pit_d == target_date_str)
+                & (df_opp_pit["対戦相手"].astype(str).str.strip() == host_clean)
+                & (df_opp_pit["試合種別"].astype(str).str.strip() == type_clean)
+            )].copy()
 
         # --------------------------------------------------
         # A. ホスト打撃成績 ➡ 相手の「投手成績」シートへ変換
@@ -390,8 +421,9 @@ def share_match_data_to_opponent(conn, host_team_name, target_opp, match_date_st
         updated_opp_bat = updated_opp_bat[valid_bat_cols]
         updated_opp_pit = updated_opp_pit[valid_pit_cols]
 
-        conn.update(spreadsheet=opp_sheet_url, worksheet="打撃成績", data=updated_opp_bat)
-        conn.update(spreadsheet=opp_sheet_url, worksheet="投手成績", data=updated_opp_pit)
+        update_sheet_with_retry(conn, opp_sheet_url, "打撃成績", updated_opp_bat)
+        update_sheet_with_retry(conn, opp_sheet_url, "投手成績", updated_opp_pit)
+        clear_game_data_cache()
 
         return True, f"🎉 **{target_opp}** のスプレッドシートへ試合データを正常に共有・登録しました！"
 

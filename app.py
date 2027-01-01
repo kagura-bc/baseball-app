@@ -11,8 +11,14 @@ from views.league_stats import show_league_stats
 from streamlit_gsheets import GSheetsConnection
 import streamlit as st
 from streamlit_option_menu import option_menu
-from utils.db import load_batting_data, load_pitching_data
-from utils.players import get_active_players
+from utils.db import (
+    clear_game_data_cache,
+    get_connection,
+    load_batting_data,
+    load_pitching_data,
+    read_sheet_with_retry,
+)
+from utils.players import clear_players_cache, get_active_players
 from utils.ui import fmt_player_name, load_css
 from views import (
     analysis,
@@ -162,60 +168,89 @@ if not st.session_state["is_logged_in"]:
 # ==========================================
 MY_DB_URL = st.session_state.get("my_spreadsheet_url", SPREADSHEET_URL)
 
-# ★ session_state にない初回のみ API から読み込む
 if "cached_df_batting" not in st.session_state:
-    st.session_state["cached_df_batting"] = load_batting_data(spreadsheet_url=MY_DB_URL)
-df_batting = st.session_state["cached_df_batting"]
+    loaded_b = load_batting_data(spreadsheet_url=MY_DB_URL)
+    if st.session_state.get("_batting_load_ok", True):
+        st.session_state["cached_df_batting"] = loaded_b
+    else:
+        st.warning("⚠️ 打撃成績の取得に失敗しました（API制限の可能性があります）。少し待って再読み込みしてください。")
+    df_batting = loaded_b
+else:
+    df_batting = st.session_state["cached_df_batting"]
 
-# ★ session_state にない初回のみ API から読み込む
 if "cached_df_pitching" not in st.session_state:
-    st.session_state["cached_df_pitching"] = load_pitching_data(spreadsheet_url=MY_DB_URL)
-df_pitching = st.session_state["cached_df_pitching"]
+    loaded_p = load_pitching_data(spreadsheet_url=MY_DB_URL)
+    if st.session_state.get("_pitching_load_ok", True):
+        st.session_state["cached_df_pitching"] = loaded_p
+    else:
+        st.warning("⚠️ 投手成績の取得に失敗しました（API制限の可能性があります）。少し待って再読み込みしてください。")
+    df_pitching = loaded_p
+else:
+    df_pitching = st.session_state["cached_df_pitching"]
 
-# ★ 選手一覧も初回のみ API から取得して session_state に保持
 if "cached_all_players" not in st.session_state or "shared_player_numbers" not in st.session_state:
     all_players, player_numbers = get_active_players(spreadsheet_url=MY_DB_URL)
-    st.session_state["cached_all_players"] = all_players
-    st.session_state["shared_player_numbers"] = player_numbers
-
-ALL_PLAYERS = st.session_state["cached_all_players"]
-PLAYER_NUMBERS = st.session_state["shared_player_numbers"]
+    if st.session_state.get("_players_load_ok", True):
+        st.session_state["cached_all_players"] = all_players
+        st.session_state["shared_player_numbers"] = player_numbers
+    else:
+        st.warning("⚠️ 選手一覧の取得に失敗しました（API制限の可能性があります）。少し待って再読み込みしてください。")
+    ALL_PLAYERS, PLAYER_NUMBERS = all_players, player_numbers
+else:
+    ALL_PLAYERS = st.session_state["cached_all_players"]
+    PLAYER_NUMBERS = st.session_state["shared_player_numbers"]
 
 
 def local_fmt(name):
-  return fmt_player_name(
-      name, st.session_state.get("shared_player_numbers", {})
-  )
+    return fmt_player_name(
+        name, st.session_state.get("shared_player_numbers", {})
+    )
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def get_cached_grounds(target_url):
-    conn = st.connection("gsheets", type=GSheetsConnection)
+def _fetch_grounds(target_url: str) -> list[str]:
+    conn = get_connection()
+    df_ground = read_sheet_with_retry(conn, target_url, "グラウンド登録", ttl=0)
+    if df_ground is None or df_ground.empty or "グラウンド名" not in df_ground.columns:
+        return ["その他"]
+    return df_ground["グラウンド名"].dropna().tolist() or ["その他"]
+
+
+def get_cached_grounds(target_url: str) -> list[str]:
     try:
-        # ⭕ ttl="10m" を追加
-        df_ground = conn.read(
-            spreadsheet=target_url, worksheet="グラウンド登録", ttl="10m"
-        )
-        return df_ground["グラウンド名"].dropna().tolist() if "グラウンド名" in df_ground.columns else ["その他"]
+        return _fetch_grounds(target_url)
     except Exception:
         return ["その他"]
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def get_cached_opponents(target_url):
-    conn = st.connection("gsheets", type=GSheetsConnection)
+def _fetch_opponents(target_url: str) -> list[str]:
+    conn = get_connection()
+    df_opp = read_sheet_with_retry(conn, target_url, "相手チーム登録", ttl=0)
+    if df_opp is None or df_opp.empty or "チーム名" not in df_opp.columns:
+        return ["その他"]
+    return df_opp["チーム名"].dropna().tolist() or ["その他"]
+
+
+def get_cached_opponents(target_url: str) -> list[str]:
     try:
-        # ⭕ ttl="10m" を追加
-        df_opp = conn.read(
-            spreadsheet=target_url, worksheet="相手チーム登録", ttl="10m"
-        )
-        return df_opp["チーム名"].dropna().tolist() if "チーム名" in df_opp.columns else ["その他"]
+        return _fetch_opponents(target_url)
     except Exception:
         return ["その他"]
 
 
-GROUND_LIST = get_cached_grounds(MY_DB_URL)
-OPPONENTS_LIST = get_cached_opponents(MY_DB_URL)
+def _clear_all_caches():
+    clear_game_data_cache()
+    clear_players_cache()
+    _fetch_grounds.clear()
+    _fetch_opponents.clear()
+    for k in [
+        "cached_df_batting",
+        "cached_df_pitching",
+        "cached_all_players",
+        "shared_player_numbers",
+    ]:
+        st.session_state.pop(k, None)
 
 
 def safe_index(lst, val):
@@ -255,20 +290,20 @@ def render_today_pitching_analysis(df_batting, df_pitching, target_date_str, mat
 
     today_p_df = pd.DataFrame()
     if not df_pitching.empty and "日付" in df_pitching.columns:
-        df_pitching["_date_str"] = pd.to_datetime(df_pitching["日付"], errors='coerce').dt.strftime('%Y-%m-%d')
+        p_dates = pd.to_datetime(df_pitching["日付"], errors="coerce").dt.strftime("%Y-%m-%d")
         today_p_df = df_pitching[
-            (df_pitching["_date_str"] == target_dt_str) &
-            (df_pitching["対戦相手"].astype(str).str.strip() == str(opp_team).strip()) &
-            (df_pitching["試合種別"].astype(str).str.strip() == str(match_type).strip())
+            (p_dates == target_dt_str)
+            & (df_pitching["対戦相手"].astype(str).str.strip() == str(opp_team).strip())
+            & (df_pitching["試合種別"].astype(str).str.strip() == str(match_type).strip())
         ].copy()
 
     today_b_df = pd.DataFrame()
     if not df_batting.empty and "日付" in df_batting.columns:
-        df_batting["_date_str"] = pd.to_datetime(df_batting["日付"], errors='coerce').dt.strftime('%Y-%m-%d')
+        b_dates = pd.to_datetime(df_batting["日付"], errors="coerce").dt.strftime("%Y-%m-%d")
         today_b_df = df_batting[
-            (df_batting["_date_str"] == target_dt_str) &
-            (df_batting["対戦相手"].astype(str).str.strip() == str(opp_team).strip()) &
-            (df_batting["試合種別"].astype(str).str.strip() == str(match_type).strip())
+            (b_dates == target_dt_str)
+            & (df_batting["対戦相手"].astype(str).str.strip() == str(opp_team).strip())
+            & (df_batting["試合種別"].astype(str).str.strip() == str(match_type).strip())
         ].copy()
 
     if today_p_df.empty and today_b_df.empty:
@@ -434,9 +469,13 @@ def render_today_pitching_analysis(df_batting, df_pitching, target_date_str, mat
 # ==========================================
 # ✨ ヘッダーエリア
 # ==========================================
-col_title, col_space, col_logout = st.columns([3, 1, 1])
+col_title, col_refresh, col_logout = st.columns([3, 1, 1])
 with col_title:
     st.markdown(f"### ⚾️ {st.session_state.get('my_team_name', 'KAGUSTA')}")
+with col_refresh:
+    if st.button("🔄 最新データ", key="refresh_all_btn", width="stretch"):
+        _clear_all_caches()
+        st.rerun()
 with col_logout:
     if st.button("🚪 ログアウト", key="logout_btn", width="stretch"):
         st.session_state["is_logged_in"] = False
@@ -470,6 +509,8 @@ page = option_menu(
 # 💻 メイン画面の表示制御
 # ==========================================
 if page == "試合データ入力":
+  GROUND_LIST = get_cached_grounds(MY_DB_URL)
+  OPPONENTS_LIST = get_cached_opponents(MY_DB_URL)
 
   st.markdown("### 📝 試合データ入力")
 
@@ -504,10 +545,8 @@ if page == "試合データ入力":
     has_data_for_date = False
 
     if not df_batting.empty and "日付" in df_batting.columns:
-      df_batting["_date_str"] = pd.to_datetime(
-          df_batting["日付"], errors="coerce"
-      ).dt.strftime("%Y-%m-%d")
-      date_matched = df_batting[df_batting["_date_str"] == selected_date_str]
+      b_dates = pd.to_datetime(df_batting["日付"], errors="coerce").dt.strftime("%Y-%m-%d")
+      date_matched = df_batting[b_dates == selected_date_str]
       if not date_matched.empty:
         has_data_for_date = True
         latest_r = date_matched.iloc[-1]
@@ -753,16 +792,22 @@ if page == "試合データ入力":
 
   st.write("")
 
-  tab_batting, tab_pitching, tab_game_pitching, tab_ideal, tab_sharing, tab_edit = st.tabs([
-      " 🏠 打撃成績入力",
-      " 🔥 投手成績入力",
-      " 📊 投手成績分析",
-      " 🎯 理想オーダー作成",
-      "🤝 データ共有",
-      " 🔧 データ修正",
-  ])
+  sub_page = st.radio(
+      "入力サブメニュー",
+      [
+          "🏠 打撃成績入力",
+          "🔥 投手成績入力",
+          "📊 投手成績分析",
+          "🎯 理想オーダー作成",
+          "🤝 データ共有",
+          "🔧 データ修正",
+      ],
+      horizontal=True,
+      label_visibility="collapsed",
+      key="input_sub_tab",
+  )
 
-  with tab_batting:
+  if sub_page == "🏠 打撃成績入力":
     batting.show_batting_page(
         df_batting,
         df_pitching,
@@ -772,8 +817,7 @@ if page == "試合データ入力":
         opp_team,
         kagura_order,
     )
-
-  with tab_pitching:
+  elif sub_page == "🔥 投手成績入力":
     pitching.show_pitching_page(
         df_batting,
         df_pitching,
@@ -783,24 +827,20 @@ if page == "試合データ入力":
         opp_team,
         kagura_order,
     )
-
-  with tab_game_pitching:
+  elif sub_page == "📊 投手成績分析":
     render_today_pitching_analysis(
         df_batting,
         df_pitching,
         current_date_str,
         match_type,
         opp_team,
-        ALL_PLAYERS
+        ALL_PLAYERS,
     )
-
-  with tab_ideal:
+  elif sub_page == "🎯 理想オーダー作成":
     ideal_order.show_ideal_order_tab(df_batting, df_pitching=df_pitching)
-
-  with tab_sharing:
+  elif sub_page == "🤝 データ共有":
     show_team_sharing_tab()
-
-  with tab_edit:
+  elif sub_page == "🔧 データ修正":
     edit_data.show_edit_page(df_batting, df_pitching)
 
 elif page == "チーム成績":

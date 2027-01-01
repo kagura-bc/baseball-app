@@ -3,12 +3,10 @@ import re
 import time
 import pandas as pd
 import streamlit as st
-from streamlit_gsheets import GSheetsConnection
-
 from config.settings import ALL_POSITIONS, SPREADSHEET_URL, TARGET_COLUMNS, MY_TEAM
 from utils.players import get_active_players
 from utils.ui import fmt_player_name, render_out_indicator_3, render_scoreboard, show_homerun_effect
-from utils.db import get_connection
+from utils.db import clear_game_data_cache, get_connection, update_sheet_with_retry
 from views.team_sharing import share_match_data_to_opponent
 
 st.markdown("""
@@ -232,8 +230,9 @@ def render_game_result_popover(df_pitching, selected_date_str, match_type, groun
     k_opp_holds = f"{key_prefix}_dec_opp_holds"
     k_btn_save = f"{key_prefix}_btn_save_dec_pills"
 
+    my_team_label = st.session_state.get("my_team_name", MY_TEAM)
     with st.expander(f"🏆 責任投手（勝・敗・S・H）を一括設定{summary_str} 🔽", expanded=False):
-        t_my, t_opp = st.tabs(["🏠 自チーム (KAGURA)", f"⚾ 相手チーム ({opp_team})"])
+        t_my, t_opp = st.tabs([f"🏠 自チーム ({my_team_label})", f"⚾ 相手チーム ({opp_team})"])
 
         w_opts = ["なし"] + ALL_PLAYERS
         ow_opts = ["なし"] + opp_pitcher_options
@@ -330,10 +329,15 @@ def render_game_result_popover(df_pitching, selected_date_str, match_type, groun
             ])
 
             if "日付" in updated_df.columns and "対戦相手" in updated_df.columns:
+                target_dt = pd.to_datetime(selected_date_str, errors="coerce")
+                target_d_str = target_dt.strftime("%Y-%m-%d") if pd.notna(target_dt) else str(selected_date_str).strip()
+                row_d_str = pd.to_datetime(updated_df["日付"], errors="coerce").dt.strftime("%Y-%m-%d")
                 today_mask = (
-                    (updated_df["日付"].astype(str) == selected_date_str) &
+                    (row_d_str == target_d_str) &
                     (updated_df["対戦相手"].astype(str).str.strip() == str(opp_team).strip())
                 )
+                if "試合種別" in updated_df.columns:
+                    today_mask = today_mask & (updated_df["試合種別"].astype(str).str.strip() == str(match_type).strip())
                 updated_df.loc[today_mask, "勝敗"] = "ー"
 
                 current_max_id = int(pd.to_numeric(updated_df["ID"], errors="coerce").fillna(0).max()) if not updated_df.empty and "ID" in updated_df.columns else 0
@@ -367,11 +371,16 @@ def render_game_result_popover(df_pitching, selected_date_str, match_type, groun
             save_df = updated_df[TARGET_COLUMNS].copy()
 
             try:
-                target_url = st.session_state.get("my_spreadsheet_url", SPREADSHEET_URL)
-                conn.update(spreadsheet=target_url, worksheet=ws_pitching, data=save_df)
+                target_url = str(st.session_state.get("my_spreadsheet_url", SPREADSHEET_URL)).strip() or SPREADSHEET_URL
+                update_sheet_with_retry(conn, target_url, ws_pitching, save_df)
+
+                if "日付" in updated_df.columns:
+                    updated_df["Year"] = pd.to_datetime(updated_df["日付"], errors="coerce").dt.strftime("%Y").fillna("不明")
 
                 st.session_state["cached_df_pitching"] = updated_df
-                
+                st.session_state.pop(f"cache_pitching_{target_url}_{selected_date_str}_{opp_team}_{match_type}", None)
+                clear_game_data_cache()
+
                 st.success("✅ 責任投手情報を保存しました！")
                 time.sleep(0.5)
                 st.rerun()
@@ -423,14 +432,16 @@ def undo_last_batting_entry(df_batting, selected_date_str, opp_team, match_type,
     df_to_save = df_filtered[TARGET_COLUMNS].copy()
 
     try:
-        target_url = st.session_state.get("my_spreadsheet_url", SPREADSHEET_URL)
-        conn.update(spreadsheet=target_url, worksheet=ws_batting, data=df_to_save) 
+        target_url = str(st.session_state.get("my_spreadsheet_url", SPREADSHEET_URL)).strip() or SPREADSHEET_URL
+        update_sheet_with_retry(conn, target_url, ws_batting, df_to_save)
 
-        st.session_state["cached_df_batting"] = df_filtered 
-        
-        cache_key = f"cache_batting_{selected_date_str}_{opp_team}_{match_type}" 
+        if "日付" in df_filtered.columns:
+            df_filtered["Year"] = pd.to_datetime(df_filtered["日付"], errors="coerce").dt.strftime("%Y").fillna("不明")
+
+        st.session_state["cached_df_batting"] = df_filtered
         st.session_state[cache_key] = df_filtered
-        st.session_state.pop("last_added_ids_batting", None) 
+        st.session_state.pop("last_added_ids_batting", None)
+        clear_game_data_cache()
 
         st.session_state["persistent_runners"] = {"1b": None, "2b": None, "3b": None}
         st.session_state["quick_clear_counter"] = st.session_state.get("quick_clear_counter", 0) + 1
@@ -450,16 +461,10 @@ def undo_last_batting_entry(df_batting, selected_date_str, opp_team, match_type,
         st.error(f"取り消しに失敗しました: {e}")
 
 def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, ground_name, opp_team, kagura_order, is_test_mode=False):
-    fetched_players, fetched_numbers = get_active_players()
-    
-    if fetched_players:
-        st.session_state["backup_all_players"] = fetched_players
-        st.session_state["backup_player_numbers"] = fetched_numbers
-        ALL_PLAYERS = fetched_players
-        PLAYER_NUMBERS = fetched_numbers
-    else:
-        ALL_PLAYERS = st.session_state.get("backup_all_players", [])
-        PLAYER_NUMBERS = st.session_state.get("backup_player_numbers", {})
+    my_url = str(st.session_state.get("my_spreadsheet_url", SPREADSHEET_URL)).strip() or SPREADSHEET_URL
+    fetched_players, fetched_numbers = get_active_players(spreadsheet_url=my_url)
+    ALL_PLAYERS = fetched_players
+    PLAYER_NUMBERS = fetched_numbers
 
     st.session_state["shared_player_numbers"] = PLAYER_NUMBERS
 
@@ -478,7 +483,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
     player_options = [p for p in ALL_PLAYERS if p != ""]
     # --------------------------------------------------
 
-    conn = st.connection("gsheets", type=GSheetsConnection)
+    conn = get_connection()
     
     ws_batting = "打撃成績"
     ws_pitching = "投手成績"
@@ -530,7 +535,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
         st.session_state["display_order_count"] = 9
     target_date_str = pd.to_datetime(selected_date_str, errors='coerce').strftime('%Y-%m-%d')
 
-    cache_key = f"cache_batting_{selected_date_str}_{opp_team}_{match_type}"
+    cache_key = f"cache_batting_{my_url}_{selected_date_str}_{opp_team}_{match_type}"
     if cache_key in st.session_state:
         df_batting = st.session_state[cache_key]
 
@@ -553,22 +558,22 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                 df_pitching[col] = ""
 
     if "日付" in df_batting.columns:
-        df_batting["_date_str"] = pd.to_datetime(df_batting["日付"], errors='coerce').dt.strftime('%Y-%m-%d')
+        b_date_str = pd.to_datetime(df_batting["日付"], errors="coerce").dt.strftime("%Y-%m-%d")
         today_batting_df = df_batting[
-            (df_batting["_date_str"] == target_date_str) & 
-            (df_batting["対戦相手"].astype(str).str.strip() == str(opp_team).strip()) & 
+            (b_date_str == target_date_str) &
+            (df_batting["対戦相手"].astype(str).str.strip() == str(opp_team).strip()) &
             (df_batting["試合種別"].astype(str).str.strip() == str(match_type).strip())
-        ]
+        ].copy()
     else:
         today_batting_df = pd.DataFrame(columns=expected_batting_cols)
 
     if not df_pitching.empty and "日付" in df_pitching.columns:
-        df_pitching["_date_str"] = pd.to_datetime(df_pitching["日付"], errors='coerce').dt.strftime('%Y-%m-%d')
+        p_date_str = pd.to_datetime(df_pitching["日付"], errors="coerce").dt.strftime("%Y-%m-%d")
         today_pitching_df = df_pitching[
-            (df_pitching["_date_str"] == target_date_str) & 
-            (df_pitching["対戦相手"].astype(str).str.strip() == str(opp_team).strip()) & 
+            (p_date_str == target_date_str) &
+            (df_pitching["対戦相手"].astype(str).str.strip() == str(opp_team).strip()) &
             (df_pitching["試合種別"].astype(str).str.strip() == str(match_type).strip())
-        ]
+        ].copy()
     else:
         today_pitching_df = pd.DataFrame()
 
@@ -673,7 +678,7 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
                     conn_db = get_connection()
                     success, msg = share_match_data_to_opponent(
                         conn=conn_db,
-                        host_team_name=MY_TEAM,
+                        host_team_name=st.session_state.get("my_team_name", MY_TEAM),
                         target_opp=opp_team,
                         match_date_str=selected_date_str,
                         match_type=match_type,
@@ -1330,14 +1335,18 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
             df_to_save = updated_full_df[TARGET_COLUMNS].copy()
 
             try:
-                target_url = st.session_state.get("my_spreadsheet_url", SPREADSHEET_URL)
-                
+                target_url = str(st.session_state.get("my_spreadsheet_url", SPREADSHEET_URL)).strip() or SPREADSHEET_URL
+
                 with st.spinner("データを保存しています..."):
-                    conn.update(spreadsheet=target_url, worksheet=ws_batting, data=df_to_save)
-                
-                st.session_state["cached_df_batting"] = updated_full_df 
+                    update_sheet_with_retry(conn, target_url, ws_batting, df_to_save)
+
+                if "日付" in updated_full_df.columns:
+                    updated_full_df["Year"] = pd.to_datetime(updated_full_df["日付"], errors="coerce").dt.strftime("%Y").fillna("不明")
+
+                st.session_state["cached_df_batting"] = updated_full_df
                 st.session_state[cache_key] = updated_full_df
                 st.session_state["last_added_ids_batting"] = added_ids
+                clear_game_data_cache()
 
                 # ★ 保存成功後にラインアップ状態を確定更新
                 for idx_u, info_u in pending_lineup_updates.items():
@@ -1371,9 +1380,9 @@ def show_batting_page(df_batting, df_pitching, selected_date_str, match_type, gr
             st.warning("登録する内容がありません。打席結果やスタメンを入力してください。")
 
     this_year = datetime.datetime.now().year
-    if not df_batting.empty:
-        df_batting["日付_dt"] = pd.to_datetime(df_batting["日付"], errors='coerce')
-        df_this_season = df_batting[df_batting["日付_dt"].dt.year == this_year].copy()
+    if not df_batting.empty and "日付" in df_batting.columns:
+        b_dt = pd.to_datetime(df_batting["日付"], errors="coerce")
+        df_this_season = df_batting[b_dt.dt.year == this_year].copy()
     else:
         df_this_season = pd.DataFrame()
 
