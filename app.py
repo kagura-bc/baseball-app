@@ -239,11 +239,76 @@ def get_cached_opponents(target_url: str) -> list[str]:
         return ["その他"]
 
 
+def _to_sheet_bool(val, default: bool = False) -> bool:
+    if pd.isna(val):
+        return default
+    if isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in {"true", "1", "1.0", "yes", "y", "on", "○", "〇", "◯", "☑", "✓"}:
+        return True
+    if s in {"false", "0", "0.0", "no", "n", "off", "×", "☐", ""}:
+        return False
+    return default
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _fetch_game_types(target_url: str) -> tuple[list[str], list[str]]:
+    """試合区分登録シートから (有効なプルダウン用リスト, 公式戦集計用リスト) を取得"""
+    conn = get_connection()
+    df_types = read_sheet_with_retry(conn, target_url, "試合区分登録", ttl=0)
+
+    fallback_active = list(OFFICIAL_GAME_TYPES) + ["練習試合"]
+    fallback_official = list(OFFICIAL_GAME_TYPES)
+
+    if df_types is None or df_types.empty or "区分名" not in df_types.columns:
+        return fallback_active, fallback_official
+
+    has_active_col = "有効" in df_types.columns
+    has_official_col = "公式戦" in df_types.columns
+
+    active_types: list[str] = []
+    official_types: list[str] = []
+    seen: set[str] = set()
+
+    for _, row in df_types.iterrows():
+        raw_name = row.get("区分名")
+        if pd.isna(raw_name):
+            continue
+        name = str(raw_name).strip()
+        if not name or name in {"nan", "None"} or name in seen:
+            continue
+        seen.add(name)
+
+        is_active = _to_sheet_bool(row.get("有効"), default=False) if has_active_col else True
+        if is_active:
+            active_types.append(name)
+
+        if has_official_col and _to_sheet_bool(row.get("公式戦"), default=False):
+            official_types.append(name)
+
+    if not seen:
+        return fallback_active, fallback_official
+
+    if not has_official_col:
+        official_types = fallback_official
+
+    return active_types, official_types
+
+
+def get_cached_game_types(target_url: str) -> tuple[list[str], list[str]]:
+    try:
+        return _fetch_game_types(target_url)
+    except Exception:
+        return list(OFFICIAL_GAME_TYPES) + ["練習試合"], list(OFFICIAL_GAME_TYPES)
+
+
 def _clear_all_caches():
     clear_game_data_cache()
     clear_players_cache()
     _fetch_grounds.clear()
     _fetch_opponents.clear()
+    _fetch_game_types.clear()
     for k in [
         "cached_df_batting",
         "cached_df_pitching",
@@ -519,6 +584,7 @@ page = option_menu(
 if page == "試合データ入力":
   GROUND_LIST = get_cached_grounds(MY_DB_URL)
   OPPONENTS_LIST = get_cached_opponents(MY_DB_URL)
+  GAME_TYPE_LIST, _ = get_cached_game_types(MY_DB_URL)
 
   st.markdown("### 📝 試合データ入力")
 
@@ -618,10 +684,32 @@ if page == "試合データ入力":
         )
     st.session_state[scorer_key] = matched_scorer
 
-    match_options = OFFICIAL_GAME_TYPES + ["練習試合", "その他"]
+    match_options = (
+        GAME_TYPE_LIST if "その他" in GAME_TYPE_LIST else GAME_TYPE_LIST + ["その他"]
+    )
     match_key = f"main_match_type_{selected_date_str}"
-    if match_key not in st.session_state:
-      st.session_state[match_key] = res_match if res_match else None
+
+    raw_match_val = st.session_state.get(match_key) or res_match
+    target_match_val = (
+        str(raw_match_val).strip()
+        if pd.notna(raw_match_val) and str(raw_match_val).strip()
+        else ""
+    )
+    # 過去データ（有効を外した「ミズノ杯」等）を開いた際も選択値を維持してエラーを防ぐ
+    if target_match_val and target_match_val not in match_options:
+      match_options = [target_match_val] + [
+          opt for opt in match_options if opt != target_match_val
+      ]
+
+    if match_key not in st.session_state or (
+        st.session_state[match_key] is not None
+        and st.session_state[match_key] not in match_options
+    ):
+      st.session_state[match_key] = (
+          target_match_val
+          if (target_match_val and target_match_val in match_options)
+          else None
+      )
 
     ground_options = (
         GROUND_LIST if "その他" in GROUND_LIST else GROUND_LIST + ["その他"]
@@ -852,7 +940,12 @@ if page == "試合データ入力":
     edit_data.show_edit_page(df_batting, df_pitching)
 
 elif page == "チーム成績":
-  team_stats.show_team_stats(df_batting, df_pitching)
+  _, official_game_types = get_cached_game_types(MY_DB_URL)
+  team_stats.show_team_stats(
+      df_batting,
+      df_pitching,
+      official_game_types=official_game_types,
+  )
 
 elif page == "個人成績":
   personal_stats.show_personal_stats(df_batting, df_pitching)

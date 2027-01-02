@@ -1,7 +1,7 @@
 import pandas as pd
 import streamlit as st
 from streamlit_gsheets import GSheetsConnection
-from config.settings import SPREADSHEET_URL, OFFICIAL_GAME_TYPES
+from config.settings import SPREADSHEET_URL
 
 # 「相手チーム登録」シートにSQUADリーグ判定列をまだ追加していない場合の暫定指定用
 # 例: FALLBACK_SQUAD_TEAMS = {"チームA", "チームB"}
@@ -126,11 +126,29 @@ def filter_by_year(df, selected_year):
     return df[df["Year"].astype(str) == selected_year].copy()
 
 
-def filter_squad_df(df):
-    """SQUADリーグ加盟チームの行のみを抽出"""
-    if df.empty or "SQUAD加盟" not in df.columns:
+SQUAD_MATCH_TYPES = {"squadリーグ", "squad"}
+
+
+def filter_squad_df(df, require_squad_member=False):
+    """試合種別が「SQUADリーグ」の行のみを抽出"""
+    if df.empty or "試合種別" not in df.columns:
         return pd.DataFrame()
-    return df[df["SQUAD加盟"].fillna(False).astype(bool)].copy()
+
+    m_type_norm = (
+        df["試合種別"]
+        .fillna("")
+        .astype(str)
+        .str.strip()
+        .str.replace(r"\s+", "", regex=True)
+        .str.lower()
+    )
+    mask = m_type_norm.isin(SQUAD_MATCH_TYPES)
+
+    # 加盟チームフラグ（相手チーム登録）ともAND条件にしたい場合は True にする
+    if require_squad_member and "SQUAD加盟" in df.columns:
+        mask = mask & df["SQUAD加盟"].fillna(False).astype(bool)
+
+    return df[mask].copy()
 
 
 def render_title_card(title_label, df_data, sort_col, name_col, team_col, val_fmt="{:.3f}", suffix="", ascending=False, top_n=30):
@@ -743,9 +761,7 @@ def show_league_stats():
             key_prefix="squad",
             scope_label="SQUADリーグ",
             empty_message=(
-                "SQUADリーグ加盟チームの戦績データが見つかりませんでした。\n"
-                "「相手チーム登録」シートに `SQUADリーグ` 列（チェックボックス / TRUE / ○）"
-                "または `所属リーグ` 列（値に `SQUAD` を含む）を追加するか、"
-                "`league_stats.py` 冒頭の `FALLBACK_SQUAD_TEAMS` に加盟チーム名を設定してください。"
+                "試合種別が「SQUADリーグ」の戦績データが見つかりませんでした。\n"
+                "試合登録時の試合区分で「SQUADリーグ」を選択して記録してください。"
             )
         )

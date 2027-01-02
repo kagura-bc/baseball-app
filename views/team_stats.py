@@ -67,7 +67,7 @@ def calc_metrics(df):
     }
 
 
-def show_team_stats(df_batting, df_pitching):
+def show_team_stats(df_batting, df_pitching, official_game_types=None):
     st.title(" 🏆 チーム成績ダッシュボード")
 
     # 1. データ準備 & 初期キーチェック
@@ -300,10 +300,26 @@ def show_team_stats(df_batting, df_pitching):
             default_idx = 1 if len(all_years) > 1 else 0
             target_year = st.selectbox("年度", ["通算"] + all_years, index=default_idx, key="team_stats_year")
 
+        # シートから渡された公式戦リストを優先（未指定時のみ settings.py を使用）
+        source_official_types = (
+            official_game_types
+            if official_game_types is not None
+            else OFFICIAL_GAME_TYPES
+        )
+        target_official_types = [
+            str(t).strip()
+            for t in source_official_types
+            if str(t).strip()
+        ]
+
         with c_filter2:
-            types_list = [x for x in df_team_stats["試合種別"].unique() if str(x) != 'nan']
+            types_list = sorted({
+                str(x).strip()
+                for x in df_team_stats["試合種別"].dropna().unique()
+                if str(x).strip() not in ["", "nan", "None"]
+            })
             others = [t for t in types_list if t != "練習試合"]
-            all_types = ["全種別", "練習試合", "公式戦 (トータル)"] + sorted(others)
+            all_types = ["全種別", "練習試合", "公式戦 (トータル)"] + others
             target_type = st.selectbox("試合種別", all_types, key="team_stats_type")
 
         df_display = df_team_stats.copy()
@@ -316,6 +332,25 @@ def show_team_stats(df_batting, df_pitching):
                 prev_display = df_team_stats[df_team_stats["Year"] == prev_year_str]
             except ValueError:
                 prev_display = pd.DataFrame()
+
+        if target_type == "全種別":
+            pass
+        elif target_type == "公式戦 (トータル)":
+            df_display = df_display[
+                df_display["試合種別"].fillna("").astype(str).str.strip().isin(target_official_types)
+            ]
+            if not prev_display.empty:
+                prev_display = prev_display[
+                    prev_display["試合種別"].fillna("").astype(str).str.strip().isin(target_official_types)
+                ]
+        else:
+            df_display = df_display[
+                df_display["試合種別"].fillna("").astype(str).str.strip() == target_type
+            ]
+            if not prev_display.empty:
+                prev_display = prev_display[
+                    prev_display["試合種別"].fillna("").astype(str).str.strip() == target_type
+                ]
 
         if target_type == "全種別":
             pass
