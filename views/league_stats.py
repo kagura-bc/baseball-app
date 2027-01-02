@@ -1180,15 +1180,83 @@ def _get_bracket_years(df_bracket_raw):
     return sorted([y for y in ys if y.isdigit() and len(y) == 4], reverse=True)
 
 
-DEFAULT_BRACKET_ROWS = [
-    {"試合ID": "SF1", "ラウンド": "準決勝 ①", "チームA": "リーグ1位", "チームB": "リーグ4位", "状態": "予定"},
-    {"試合ID": "SF2", "ラウンド": "準決勝 ②", "チームA": "リーグ2位", "チームB": "リーグ3位", "状態": "予定"},
-    {"試合ID": "F", "ラウンド": "決勝", "チームA": "SF1勝者", "チームB": "SF2勝者", "状態": "予定"},
-    {"試合ID": "3RD", "ラウンド": "3位決定戦", "チームA": "SF1敗者", "チームB": "SF2敗者", "状態": "予定"},
-]
+def build_auto_seeded_bracket_rows(df_squad_b, df_squad_p, min_games=3, include_under=False):
+    """SQUADリーグの通算順位から4チーム＋3位決定戦の仮ブラケット行を生成"""
+    df_b = df_squad_b if df_squad_b is not None else pd.DataFrame()
+    df_p = df_squad_p if df_squad_p is not None else pd.DataFrame()
+
+    df_ranked, df_under = calc_team_standings(df_b, df_p, min_games)
+
+    seeds = []  # (チーム名, 補足ラベル)
+    if not df_ranked.empty:
+        for _, row in df_ranked.head(4).iterrows():
+            rank_no = int(row["順位"])
+            w, l, d = int(row["勝"]), int(row["敗"]), int(row["分"])
+            seeds.append((str(row["チーム名"]).strip(), f"通算{rank_no}位({w}勝{l}敗{d}分)"))
+
+    if include_under and len(seeds) < 4 and not df_under.empty:
+        needed = 4 - len(seeds)
+        for _, row in df_under.head(needed).iterrows():
+            pos = len(seeds) + 1
+            w, l, d = int(row["勝"]), int(row["敗"]), int(row["分"])
+            seeds.append((str(row["チーム名"]).strip(), f"参考{pos}位({w}勝{l}敗{d}分)"))
+
+    def _slot(idx):
+        if idx < len(seeds) and seeds[idx][0]:
+            return seeds[idx]
+        return (f"リーグ{idx + 1}位", f"通算{idx + 1}位未定")
+
+    t1_name, t1_note = _slot(0)
+    t2_name, t2_note = _slot(1)
+    t3_name, t3_note = _slot(2)
+    t4_name, t4_note = _slot(3)
+
+    rows = [
+        {
+            "試合ID": "SF1",
+            "ラウンド": "準決勝 ①",
+            "チームA": t1_name,
+            "チームB": t4_name,
+            "状態": "予定",
+            "備考": f"{t1_note} / {t4_note}",
+        },
+        {
+            "試合ID": "SF2",
+            "ラウンド": "準決勝 ②",
+            "チームA": t2_name,
+            "チームB": t3_name,
+            "状態": "予定",
+            "備考": f"{t2_note} / {t3_note}",
+        },
+        {
+            "試合ID": "F",
+            "ラウンド": "決勝",
+            "チームA": "SF1勝者",
+            "チームB": "SF2勝者",
+            "状態": "予定",
+            "備考": "",
+        },
+        {
+            "試合ID": "3RD",
+            "ラウンド": "3位決定戦",
+            "チームA": "SF1敗者",
+            "チームB": "SF2敗者",
+            "状態": "予定",
+            "備考": "",
+        },
+    ]
+    return pd.DataFrame(rows), len(seeds)
 
 
-def render_tournament_tab(df_tour_b_all, df_tour_p_all, df_bracket_raw, hidden_players, selected_year):
+def render_tournament_tab(
+    df_tour_b_all,
+    df_tour_p_all,
+    df_bracket_raw,
+    hidden_players,
+    selected_year,
+    df_squad_b_all=None,
+    df_squad_p_all=None,
+):
     """SQUAD決勝トーナメント表（4チーム＋3位決定戦）＋別集計スタッツ"""
     bracket_years = _get_bracket_years(df_bracket_raw)
     tour_data_years = get_available_years(df_tour_b_all, df_tour_p_all)
@@ -1218,17 +1286,11 @@ def render_tournament_tab(df_tour_b_all, df_tour_p_all, df_bracket_raw, hidden_p
             load_all_teams_data.clear()
             st.rerun()
 
-    # シート未作成・該当年度未登録時は仮枠（DEFAULT_BRACKET_ROWS）で仮表示
-    is_placeholder = False
-    placeholder_msg = ""
-
+    # シートに該当年度の登録があればシート優先、なければSQUADリーグ通算順位から自動選出
+    is_auto_seeded = False
     if df_bracket_raw.empty:
-        is_placeholder = True
-        placeholder_msg = (
-            f"※ 現在は仮表示です。マスターDBの「{SQUAD_TOURNAMENT_SHEET}」シートに"
-            "組み合わせを登録すると自動で切り替わります。"
-        )
-        df_year_sheet = pd.DataFrame(DEFAULT_BRACKET_ROWS)
+        is_auto_seeded = True
+        df_year_sheet = pd.DataFrame()
     else:
         df_b_sheet = df_bracket_raw.copy()
         if "年度" in df_b_sheet.columns and target_bracket_year:
@@ -1238,20 +1300,37 @@ def render_tournament_tab(df_tour_b_all, df_tour_p_all, df_bracket_raw, hidden_p
             df_year_sheet = df_b_sheet
 
         if df_year_sheet.empty:
-            is_placeholder = True
-            placeholder_msg = (
-                f"※ {target_bracket_year}年の組み合わせが未登録のため仮表示しています。"
-                f"「{SQUAD_TOURNAMENT_SHEET}」シートに追加すると自動で切り替わります。"
-            )
-            df_year_sheet = pd.DataFrame(DEFAULT_BRACKET_ROWS)
+            is_auto_seeded = True
 
-    if is_placeholder:
-        st.caption(placeholder_msg)
-        game_index = {}
-    else:
-        df_idx_b = filter_by_year(df_tour_b_all, target_bracket_year) if target_bracket_year else df_tour_b_all
-        df_idx_p = filter_by_year(df_tour_p_all, target_bracket_year) if target_bracket_year else df_tour_p_all
-        game_index = build_tournament_game_index(df_idx_b, df_idx_p)
+    if is_auto_seeded:
+        seed_min_games = int(st.session_state.get("squad_min_games", 3))
+        include_under = st.toggle(
+            "規定試合数未満のチームも仮選出に含める（参考記録）",
+            value=False,
+            key="squad_tour_include_under",
+        )
+        df_year_sheet, seeded_count = build_auto_seeded_bracket_rows(
+            df_squad_b_all,
+            df_squad_p_all,
+            min_games=seed_min_games,
+            include_under=include_under,
+        )
+        if seeded_count > 0:
+            st.caption(
+                f"※ 「{SQUAD_TOURNAMENT_SHEET}」シート未登録のため、SQUADリーグの通算順位"
+                f"（規定{seed_min_games}試合以上・順位順）から {seeded_count} チームを自動選出しています。"
+                "組み合わせ確定後にシートへ登録すると固定されます。"
+            )
+        else:
+            st.caption(
+                f"※ 条件（規定{seed_min_games}試合以上）を満たすSQUADリーグ戦績がまだないため仮表示しています。"
+                "試合データが蓄積されると通算順位から自動で埋まります。"
+            )
+
+    # シート未登録の自動選出時でも、SQUADトーナメント区分のスコアが入力されれば自動反映される
+    df_idx_b = filter_by_year(df_tour_b_all, target_bracket_year) if target_bracket_year else df_tour_b_all
+    df_idx_p = filter_by_year(df_tour_p_all, target_bracket_year) if target_bracket_year else df_tour_p_all
+    game_index = build_tournament_game_index(df_idx_b, df_idx_p)
 
     resolved = resolve_bracket_matches(df_year_sheet, game_index)
 
@@ -1295,53 +1374,13 @@ def render_tournament_tab(df_tour_b_all, df_tour_p_all, df_bracket_raw, hidden_p
             })
         st.dataframe(pd.DataFrame(summary_rows), width="stretch", hide_index=True)
 
-    if not is_placeholder and any(resolved[k]["has_conflict"] for k in ["SF1", "SF2", "F", "3RD"]):
+    if any(resolved[k]["has_conflict"] for k in ["SF1", "SF2", "F", "3RD"]):
         st.warning(
             "両チームが入力したスコアに差異がある試合があります。"
             "各チームのスコア修正、またはシートの「得点A」「得点B」列への直接入力で確定できます。"
         )
 
     st.divider()
-    year_label = "通算" if selected_year == "通算" else f"{selected_year}年"
-    st.markdown(f"#### 📊 SQUADトーナメント成績（別集計・{year_label}）")
-    st.caption("※ 試合区分「SQUADトーナメント」の記録のみを集計しています（SQUADリーグ本戦の順位・タイトルには含まれません）。")
-
-    if df_tour_b_all.empty and df_tour_p_all.empty:
-        st.info("試合区分が「SQUADトーナメント」のスコアデータはまだありません。")
-        return
-
-    df_tour_b_target = filter_by_year(df_tour_b_all, selected_year)
-    df_tour_p_target = filter_by_year(df_tour_p_all, selected_year)
-
-    sub_t, sub_b, sub_p = st.tabs(["🏆 チーム戦績", "🏏 打撃成績", "⚾ 投手成績"])
-    with sub_t:
-        render_team_standings(
-            df_tour_b_all,
-            df_tour_p_all,
-            tour_data_years,
-            selected_year,
-            key_prefix="squad_tour",
-            scope_label="SQUADトーナメント",
-            default_min_games=1,
-        )
-    with sub_b:
-        render_batting_leaders(
-            df_tour_b_target,
-            hidden_players,
-            key_prefix="squad_tour",
-            scope_label="SQUADトーナメント",
-            year_label=year_label,
-            default_min_ab=1,
-        )
-    with sub_p:
-        render_pitching_leaders(
-            df_tour_p_target,
-            hidden_players,
-            key_prefix="squad_tour",
-            scope_label="SQUADトーナメント",
-            year_label=year_label,
-            default_min_inn=1.0,
-        )
 
 def render_stats_section(df_b, df_p, hidden_players, key_prefix, scope_label, empty_message):
     """年度切り替え＋（チーム順位・打撃・投手）サブタブの共通セクション描画"""
@@ -1420,7 +1459,15 @@ def render_squad_section(df_squad_b, df_squad_p, df_tour_b, df_tour_p, df_bracke
         render_pitching_leaders(df_squad_p_target, hidden_players, "squad", "SQUADリーグ", year_label)
 
     with tab_tour:
-        render_tournament_tab(df_tour_b, df_tour_p, df_bracket_raw, hidden_players, selected_year)
+        render_tournament_tab(
+            df_tour_b,
+            df_tour_p,
+            df_bracket_raw,
+            hidden_players,
+            selected_year,
+            df_squad_b_all=df_squad_b,
+            df_squad_p_all=df_squad_p,
+        )
 
 
 def show_league_stats():
