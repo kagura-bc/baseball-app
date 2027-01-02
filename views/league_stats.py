@@ -1180,6 +1180,14 @@ def _get_bracket_years(df_bracket_raw):
     return sorted([y for y in ys if y.isdigit() and len(y) == 4], reverse=True)
 
 
+DEFAULT_BRACKET_ROWS = [
+    {"試合ID": "SF1", "ラウンド": "準決勝 ①", "チームA": "リーグ1位", "チームB": "リーグ4位", "状態": "予定"},
+    {"試合ID": "SF2", "ラウンド": "準決勝 ②", "チームA": "リーグ2位", "チームB": "リーグ3位", "状態": "予定"},
+    {"試合ID": "F", "ラウンド": "決勝", "チームA": "SF1勝者", "チームB": "SF2勝者", "状態": "予定"},
+    {"試合ID": "3RD", "ラウンド": "3位決定戦", "チームA": "SF1敗者", "チームB": "SF2敗者", "状態": "予定"},
+]
+
+
 def render_tournament_tab(df_tour_b_all, df_tour_p_all, df_bracket_raw, hidden_players, selected_year):
     """SQUAD決勝トーナメント表（4チーム＋3位決定戦）＋別集計スタッツ"""
     bracket_years = _get_bracket_years(df_bracket_raw)
@@ -1210,12 +1218,17 @@ def render_tournament_tab(df_tour_b_all, df_tour_p_all, df_bracket_raw, hidden_p
             load_all_teams_data.clear()
             st.rerun()
 
+    # シート未作成・該当年度未登録時は仮枠（DEFAULT_BRACKET_ROWS）で仮表示
+    is_placeholder = False
+    placeholder_msg = ""
+
     if df_bracket_raw.empty:
-        st.info(
-            f"マスターDBの「{SQUAD_TOURNAMENT_SHEET}」シートが未作成、またはデータがありません。\n\n"
-            "見出し：`年度 / 試合ID / ラウンド / チームA / チームB / 得点A / 得点B / 勝者 / 状態 / 日付 / 球場 / 備考`\n"
-            "（試合ID：`SF1`・`SF2`・`F`・`3RD`）"
+        is_placeholder = True
+        placeholder_msg = (
+            f"※ 現在は仮表示です。マスターDBの「{SQUAD_TOURNAMENT_SHEET}」シートに"
+            "組み合わせを登録すると自動で切り替わります。"
         )
+        df_year_sheet = pd.DataFrame(DEFAULT_BRACKET_ROWS)
     else:
         df_b_sheet = df_bracket_raw.copy()
         if "年度" in df_b_sheet.columns and target_bracket_year:
@@ -1225,58 +1238,68 @@ def render_tournament_tab(df_tour_b_all, df_tour_p_all, df_bracket_raw, hidden_p
             df_year_sheet = df_b_sheet
 
         if df_year_sheet.empty:
-            st.caption(f"{target_bracket_year}年のトーナメント組み合わせは未登録です。")
-        else:
-            df_idx_b = filter_by_year(df_tour_b_all, target_bracket_year) if target_bracket_year else df_tour_b_all
-            df_idx_p = filter_by_year(df_tour_p_all, target_bracket_year) if target_bracket_year else df_tour_p_all
-            game_index = build_tournament_game_index(df_idx_b, df_idx_p)
-            resolved = resolve_bracket_matches(df_year_sheet, game_index)
+            is_placeholder = True
+            placeholder_msg = (
+                f"※ {target_bracket_year}年の組み合わせが未登録のため仮表示しています。"
+                f"「{SQUAD_TOURNAMENT_SHEET}」シートに追加すると自動で切り替わります。"
+            )
+            df_year_sheet = pd.DataFrame(DEFAULT_BRACKET_ROWS)
 
-            # 最終順位サマリー
-            c1, c2, c3, c4 = st.columns(4)
-            for col, label, name in [
-                (c1, "🥇 優勝", resolved["F"]["winner"]),
-                (c2, "🥈 準優勝", resolved["F"]["loser"]),
-                (c3, "🥉 3位", resolved["3RD"]["winner"]),
-                (c4, "4位", resolved["3RD"]["loser"]),
-            ]:
-                with col:
-                    with st.container(border=True):
-                        st.caption(label)
-                        st.markdown(f"**{name or '未定'}**")
+    if is_placeholder:
+        st.caption(placeholder_msg)
+        game_index = {}
+    else:
+        df_idx_b = filter_by_year(df_tour_b_all, target_bracket_year) if target_bracket_year else df_tour_b_all
+        df_idx_p = filter_by_year(df_tour_p_all, target_bracket_year) if target_bracket_year else df_tour_p_all
+        game_index = build_tournament_game_index(df_idx_b, df_idx_p)
 
-            # トーナメント表ブラケット
-            st.markdown(build_4team_bracket_html(resolved), unsafe_allow_html=True)
+    resolved = resolve_bracket_matches(df_year_sheet, game_index)
 
-            # 試合結果一覧テーブル
-            with st.expander("📋 トーナメント試合結果・反映元一覧", expanded=False):
-                summary_rows = []
-                for mid in ["SF1", "SF2", "F", "3RD"]:
-                    m = resolved[mid]
-                    score_txt = (
-                        f"{m['score_a']} - {m['score_b']}"
-                        if (m["score_a"] is not None and m["score_b"] is not None)
-                        else (f"{m['score_a']} - 未入力" if m["score_a"] is not None else "―")
-                    )
-                    summary_rows.append({
-                        "試合ID": m["id"],
-                        "ラウンド": m["round_label"],
-                        "日付": m["date"] or "未定",
-                        "対戦カード": f"{m['team_a']} vs {m['team_b']}",
-                        "スコア": score_txt,
-                        "勝者": m["winner"] or "―",
-                        "状態": m["status"],
-                        "データ元": m["source"],
-                        "球場": m["ground"] or "未定",
-                        "備考": m["note"],
-                    })
-                st.dataframe(pd.DataFrame(summary_rows), width="stretch", hide_index=True)
+    # 最終順位サマリー
+    c1, c2, c3, c4 = st.columns(4)
+    for col, label, name in [
+        (c1, "🥇 優勝", resolved["F"]["winner"]),
+        (c2, "🥈 準優勝", resolved["F"]["loser"]),
+        (c3, "🥉 3位", resolved["3RD"]["winner"]),
+        (c4, "4位", resolved["3RD"]["loser"]),
+    ]:
+        with col:
+            with st.container(border=True):
+                st.caption(label)
+                st.markdown(f"**{name or '未定'}**")
 
-            if any(resolved[k]["has_conflict"] for k in ["SF1", "SF2", "F", "3RD"]):
-                st.warning(
-                    "両チームが入力したスコアに差異がある試合があります。"
-                    "各チームのスコア修正、またはシートの「得点A」「得点B」列への直接入力で確定できます。"
-                )
+    # トーナメント表ブラケット
+    st.markdown(build_4team_bracket_html(resolved), unsafe_allow_html=True)
+
+    # 試合結果一覧テーブル
+    with st.expander("📋 トーナメント試合結果・反映元一覧", expanded=False):
+        summary_rows = []
+        for mid in ["SF1", "SF2", "F", "3RD"]:
+            m = resolved[mid]
+            score_txt = (
+                f"{m['score_a']} - {m['score_b']}"
+                if (m["score_a"] is not None and m["score_b"] is not None)
+                else (f"{m['score_a']} - 未入力" if m["score_a"] is not None else "―")
+            )
+            summary_rows.append({
+                "試合ID": m["id"],
+                "ラウンド": m["round_label"],
+                "日付": m["date"] or "未定",
+                "対戦カード": f"{m['team_a']} vs {m['team_b']}",
+                "スコア": score_txt,
+                "勝者": m["winner"] or "―",
+                "状態": m["status"],
+                "データ元": m["source"],
+                "球場": m["ground"] or "未定",
+                "備考": m["note"],
+            })
+        st.dataframe(pd.DataFrame(summary_rows), width="stretch", hide_index=True)
+
+    if not is_placeholder and any(resolved[k]["has_conflict"] for k in ["SF1", "SF2", "F", "3RD"]):
+        st.warning(
+            "両チームが入力したスコアに差異がある試合があります。"
+            "各チームのスコア修正、またはシートの「得点A」「得点B」列への直接入力で確定できます。"
+        )
 
     st.divider()
     year_label = "通算" if selected_year == "通算" else f"{selected_year}年"
@@ -1360,16 +1383,6 @@ def render_stats_section(df_b, df_p, hidden_players, key_prefix, scope_label, em
 
 def render_squad_section(df_squad_b, df_squad_p, df_tour_b, df_tour_p, df_bracket_raw, hidden_players):
     """SQUADリーグ戦績（本戦）＋決勝トーナメント表＆別集計タブの描画"""
-    has_league = not (df_squad_b.empty and df_squad_p.empty)
-    has_tour = not (df_tour_b.empty and df_tour_p.empty and df_bracket_raw.empty)
-
-    if not has_league and not has_tour:
-        st.info(
-            "試合種別が「SQUADリーグ」または「SQUADトーナメント」のデータが見つかりませんでした。\n"
-            "試合登録時の試合区分を選択して記録してください。"
-        )
-        return
-
     league_years = get_available_years(df_squad_b, df_squad_p)
     tour_years = get_available_years(df_tour_b, df_tour_p)
     bracket_years = _get_bracket_years(df_bracket_raw)
@@ -1415,10 +1428,6 @@ def show_league_stats():
 
     df_all_b, df_all_p, hidden_players = load_all_teams_data()
     df_bracket_raw = load_squad_tournament_sheet()
-
-    if df_all_b.empty and df_all_p.empty and df_bracket_raw.empty:
-        st.info("集計可能なチームデータが見つかりませんでした。")
-        return
 
     df_all_b = add_date_year_cols(df_all_b)
     df_all_p = add_date_year_cols(df_all_p)
