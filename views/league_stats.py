@@ -1,7 +1,16 @@
+import html
+import re
 import pandas as pd
 import streamlit as st
 from streamlit_gsheets import GSheetsConnection
 from config.settings import SPREADSHEET_URL
+
+SQUAD_TOURNAMENT_SHEET = "SQUADトーナメント"
+SQUAD_TOURNAMENT_MATCH_TYPES = {
+    "squadトーナメント",
+    "squad決勝トーナメント",
+    "squadtournament",
+}
 
 # 「相手チーム登録」シートにSQUADリーグ判定列をまだ追加していない場合の暫定指定用
 # 例: FALLBACK_SQUAD_TEAMS = {"チームA", "チームB"}
@@ -129,8 +138,8 @@ def filter_by_year(df, selected_year):
 SQUAD_MATCH_TYPES = {"squadリーグ", "squad"}
 
 
-def filter_squad_df(df, require_squad_member=False):
-    """試合種別が「SQUADリーグ」の行のみを抽出"""
+def filter_by_match_types(df, match_types, require_squad_member=False):
+    """指定した試合種別（正規化済み集合）に一致する行のみを抽出"""
     if df.empty or "試合種別" not in df.columns:
         return pd.DataFrame()
 
@@ -139,16 +148,47 @@ def filter_squad_df(df, require_squad_member=False):
         .fillna("")
         .astype(str)
         .str.strip()
-        .str.replace(r"\s+", "", regex=True)
+        .str.replace(r"[\s\u3000]+", "", regex=True)
         .str.lower()
     )
-    mask = m_type_norm.isin(SQUAD_MATCH_TYPES)
+    mask = m_type_norm.isin(match_types)
 
     # 加盟チームフラグ（相手チーム登録）ともAND条件にしたい場合は True にする
     if require_squad_member and "SQUAD加盟" in df.columns:
         mask = mask & df["SQUAD加盟"].fillna(False).astype(bool)
 
     return df[mask].copy()
+
+
+def filter_squad_df(df, require_squad_member=False):
+    """試合種別が「SQUADリーグ」の行のみを抽出（本戦のみ）"""
+    return filter_by_match_types(df, SQUAD_MATCH_TYPES, require_squad_member=require_squad_member)
+
+
+def filter_squad_tournament_df(df, require_squad_member=False):
+    """試合種別が「SQUADトーナメント」の行のみを抽出（別集計用）"""
+    return filter_by_match_types(
+        df, SQUAD_TOURNAMENT_MATCH_TYPES, require_squad_member=require_squad_member
+    )
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_squad_tournament_sheet():
+    """マスターDB(SPREADSHEET_URL)からSQUADトーナメント表シートを取得（5分間キャッシュ）"""
+    conn = st.connection("gsheets", type=GSheetsConnection)
+    try:
+        df_tour = conn.read(
+            spreadsheet=SPREADSHEET_URL,
+            worksheet=SQUAD_TOURNAMENT_SHEET,
+            ttl=0,
+        )
+    except Exception:
+        return pd.DataFrame()
+
+    if df_tour is None or df_tour.empty:
+        return pd.DataFrame()
+
+    return df_tour.copy()
 
 
 def render_title_card(title_label, df_data, sort_col, name_col, team_col, val_fmt="{:.3f}", suffix="", ascending=False, top_n=30):
@@ -362,7 +402,7 @@ def build_yearly_rank_matrix(df_b, df_p, years, min_games):
     return pd.DataFrame(rows)
 
 
-def render_team_standings(df_b, df_p, years, selected_year, key_prefix, scope_label):
+def render_team_standings(df_b, df_p, years, selected_year, key_prefix, scope_label, default_min_games=3):
     """チーム順位・戦績タブの描画"""
     year_label = "通算" if selected_year == "通算" else f"{selected_year}年"
     st.markdown(f"#### 🏆 {scope_label} チーム順位表（{year_label}）")
@@ -374,7 +414,7 @@ def render_team_standings(df_b, df_p, years, selected_year, key_prefix, scope_la
     min_games = st.number_input(
         "規定試合数（下限）",
         min_value=1,
-        value=3,
+        value=default_min_games,
         step=1,
         help="この試合数未満のチームは参考記録扱いになります",
         key=f"{key_prefix}_min_games"
@@ -419,7 +459,7 @@ def render_team_standings(df_b, df_p, years, selected_year, key_prefix, scope_la
                 st.caption("集計可能な試合データがありません。")
 
 
-def render_batting_leaders(df_b, hidden_players, key_prefix, scope_label, year_label):
+def render_batting_leaders(df_b, hidden_players, key_prefix, scope_label, year_label, default_min_ab=5):
     """打撃タイトル・ランキングタブの描画"""
     st.markdown(f"#### 🏏 {scope_label} 打撃タイトル・部門別リーダー（{year_label}）")
     if df_b.empty:
@@ -493,7 +533,7 @@ def render_batting_leaders(df_b, hidden_players, key_prefix, scope_label, year_l
     bat_rank["長打率"] = bat_rank.apply(lambda r: r["bases"] / r["打数"] if r["打数"] > 0 else 0.0, axis=1)
     bat_rank["OPS"] = bat_rank["出塁率"] + bat_rank["長打率"]
 
-    min_ab = st.number_input("規定打数下限", min_value=0, value=5, step=1, key=f"{key_prefix}_bat_min_ab_input")
+    min_ab = st.number_input("規定打数下限", min_value=0, value=default_min_ab, step=1, key=f"{key_prefix}_bat_min_ab_input")
     df_bat_reg = bat_rank[bat_rank["打数"] >= min_ab].copy()
 
     # --- タイトル別 Top30 カード表示 (4列×2段) ---
@@ -544,7 +584,7 @@ def render_batting_leaders(df_b, hidden_players, key_prefix, scope_label, year_l
             st.caption("規定打数を満たす選手がいません。")
 
 
-def render_pitching_leaders(df_p, hidden_players, key_prefix, scope_label, year_label):
+def render_pitching_leaders(df_p, hidden_players, key_prefix, scope_label, year_label, default_min_inn=1.0):
     """投手タイトル・ランキングタブの描画"""
     st.markdown(f"#### ⚾ {scope_label} 投手タイトル・部門別リーダー（{year_label}）")
     if df_p.empty:
@@ -636,7 +676,7 @@ def render_pitching_leaders(df_p, hidden_players, key_prefix, scope_label, year_
     pit_rank["防御率"] = pit_rank.apply(lambda r: (r["自責点"] * 7) / r["投球回_val"] if r["投球回_val"] > 0 else 99.99, axis=1)
     pit_rank["WHIP"] = pit_rank.apply(lambda r: (r["与四死球"] + r["被安打"]) / r["投球回_val"] if r["投球回_val"] > 0 else 99.99, axis=1)
 
-    min_inn = st.number_input("規定投球回下限（イニング）", min_value=0.0, value=1.0, step=1.0, key=f"{key_prefix}_pit_min_inn_input")
+    min_inn = st.number_input("規定投球回下限（イニング）", min_value=0.0, value=default_min_inn, step=1.0, key=f"{key_prefix}_pit_min_inn_input")
     df_pit_reg = pit_rank[pit_rank["投球回_val"] >= min_inn].copy()
 
     # --- タイトル別 Top30 カード表示 (3列×2段) ---
@@ -684,6 +724,601 @@ def render_pitching_leaders(df_p, hidden_players, key_prefix, scope_label, year_
         else:
             st.caption("規定投球回を満たす投手がいません。")
 
+def _norm_key(val) -> str:
+    if pd.isna(val):
+        return ""
+    return re.sub(r"[\s\u3000]+", "", str(val)).lower()
+
+
+def _norm_year_str(val) -> str:
+    if pd.isna(val):
+        return ""
+    s = str(val).strip()
+    if not s or s.lower() in {"nan", "none"}:
+        return ""
+    try:
+        return str(int(float(s)))
+    except (ValueError, TypeError):
+        m = re.search(r"(\d{4})", s)
+        return m.group(1) if m else s
+
+
+def _norm_date_str(val) -> str:
+    if pd.isna(val):
+        return ""
+    s = str(val).strip()
+    if not s or s.lower() in {"nan", "none"}:
+        return ""
+    dt = pd.to_datetime(val, errors="coerce")
+    if pd.isna(dt):
+        return ""
+    return dt.strftime("%Y-%m-%d")
+
+
+def _parse_optional_int(val):
+    if pd.isna(val):
+        return None
+    s = str(val).strip().translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+    if not s or s.lower() in {"nan", "none", "-", "ー", "―"}:
+        return None
+    try:
+        return int(float(s))
+    except (ValueError, TypeError):
+        return None
+
+
+def _clean_text(val) -> str:
+    if pd.isna(val):
+        return ""
+    s = str(val).strip()
+    return "" if s.lower() in {"nan", "none"} else s
+
+
+def _normalize_match_id(raw_id) -> str:
+    s = _norm_key(raw_id)
+    if s in {"sf1", "準決勝1", "準決1", "m1"}:
+        return "SF1"
+    if s in {"sf2", "準決勝2", "準決2", "m2"}:
+        return "SF2"
+    if s in {"f", "final", "決勝", "決勝戦", "m3"}:
+        return "F"
+    if s in {"3rd", "3", "3位決定戦", "3位戦", "三位決定戦", "m4"}:
+        return "3RD"
+    return _clean_text(raw_id).upper()
+
+
+def _calc_runs_from_df(group, match_year):
+    valid = group[group["イニング"] != "まとめ入力"] if "イニング" in group.columns else group
+    if valid.empty or "結果" not in valid.columns:
+        return 0
+    valid_inn_mask = (
+        ~valid["イニング"].astype(str).str.strip().isin(["", "nan", "None", "ー", "まとめ入力"])
+        if "イニング" in valid.columns
+        else pd.Series(True, index=valid.index)
+    )
+    if match_year in [2024, 2025]:
+        return int((valid[valid_inn_mask]["結果"] == "得点").sum())
+    return int(valid["結果"].isin(["得点", "本塁打"]).sum())
+
+
+def build_tournament_game_index(df_tour_b, df_tour_p):
+    """SQUADトーナメント区分のスコア入力から (チームペア, 日付) 別の得失点・球場を構築"""
+    records = {}
+
+    def _ensure(team_name, opp_name, d_str):
+        t_norm = _norm_key(team_name)
+        o_norm = _norm_key(opp_name)
+        if not t_norm or not o_norm or t_norm == o_norm or not d_str:
+            return None, None
+        pair_key = tuple(sorted((t_norm, o_norm)))
+        entry = records.setdefault(
+            (pair_key, d_str),
+            {"date": d_str, "ground": "", "teams": {}},
+        )
+        t_rec = entry["teams"].setdefault(
+            t_norm,
+            {"scored": 0, "allowed": 0, "has_b": False, "has_p": False},
+        )
+        return entry, t_rec
+
+    if not df_tour_b.empty and {"所属チーム", "DateStr", "対戦相手"}.issubset(df_tour_b.columns):
+        for (team_name, d_str, opp), group in df_tour_b.groupby(["所属チーム", "DateStr", "対戦相手"]):
+            d_clean = _clean_text(d_str)
+            entry, t_rec = _ensure(team_name, opp, d_clean)
+            if entry is None:
+                continue
+            dt = pd.to_datetime(d_clean, errors="coerce")
+            m_year = dt.year if pd.notna(dt) else 2026
+            t_rec["scored"] += _calc_runs_from_df(group, m_year)
+            t_rec["has_b"] = True
+            if not entry["ground"] and "グラウンド" in group.columns:
+                gs = [_clean_text(x) for x in group["グラウンド"].dropna().tolist()]
+                gs = [x for x in gs if x]
+                if gs:
+                    entry["ground"] = gs[0]
+
+    if not df_tour_p.empty and {"所属チーム", "DateStr", "対戦相手"}.issubset(df_tour_p.columns):
+        for (team_name, d_str, opp), group in df_tour_p.groupby(["所属チーム", "DateStr", "対戦相手"]):
+            d_clean = _clean_text(d_str)
+            entry, t_rec = _ensure(team_name, opp, d_clean)
+            if entry is None:
+                continue
+            dt = pd.to_datetime(d_clean, errors="coerce")
+            m_year = dt.year if pd.notna(dt) else 2026
+            t_rec["allowed"] += _calc_runs_from_df(group, m_year)
+            t_rec["has_p"] = True
+            if not entry["ground"] and "グラウンド" in group.columns:
+                gs = [_clean_text(x) for x in group["グラウンド"].dropna().tolist()]
+                gs = [x for x in gs if x]
+                if gs:
+                    entry["ground"] = gs[0]
+
+    return records
+
+
+def _find_auto_score_for_match(team_a, team_b, target_date, game_index):
+    na, nb = _norm_key(team_a), _norm_key(team_b)
+    if not na or not nb or na == nb:
+        return None
+
+    pair_key = tuple(sorted((na, nb)))
+    candidates = []
+    for (pk, d_str), entry in game_index.items():
+        if pk != pair_key:
+            continue
+        if target_date and d_str != target_date:
+            continue
+
+        rec_a = entry["teams"].get(na)
+        rec_b = entry["teams"].get(nb)
+
+        score_a = (
+            rec_a["scored"] if (rec_a and rec_a["has_b"])
+            else (rec_b["allowed"] if (rec_b and rec_b["has_p"]) else None)
+        )
+        score_b = (
+            rec_b["scored"] if (rec_b and rec_b["has_b"])
+            else (rec_a["allowed"] if (rec_a and rec_a["has_p"]) else None)
+        )
+        is_complete = (score_a is not None) and (score_b is not None)
+
+        has_conflict = False
+        if rec_a and rec_b:
+            if rec_a["has_b"] and rec_b["has_p"] and rec_a["scored"] != rec_b["allowed"]:
+                has_conflict = True
+            if rec_b["has_b"] and rec_a["has_p"] and rec_b["scored"] != rec_a["allowed"]:
+                has_conflict = True
+
+        candidates.append({
+            "date": d_str,
+            "ground": entry["ground"],
+            "score_a": score_a,
+            "score_b": score_b,
+            "is_complete": is_complete,
+            "has_conflict": has_conflict,
+            "sides_count": int(rec_a is not None) + int(rec_b is not None),
+        })
+
+    if not candidates:
+        return None
+
+    candidates.sort(
+        key=lambda c: (int(c["is_complete"]), c["sides_count"], c["date"]),
+        reverse=True,
+    )
+    return candidates[0]
+
+
+def _resolve_team_placeholder(raw_name, resolved_map):
+    name = _clean_text(raw_name)
+    if not name:
+        return "未定"
+    norm = _norm_key(name)
+    rules = [
+        (r"^(sf1|準決勝1|準決1)(の)?勝者$", "SF1", "winner"),
+        (r"^(sf2|準決勝2|準決2)(の)?勝者$", "SF2", "winner"),
+        (r"^(sf1|準決勝1|準決1)(の)?敗者$", "SF1", "loser"),
+        (r"^(sf2|準決勝2|準決2)(の)?敗者$", "SF2", "loser"),
+    ]
+    for pattern, ref_id, role in rules:
+        if re.match(pattern, norm):
+            ref = resolved_map.get(ref_id)
+            if ref and ref.get(role):
+                return ref[role]
+            return name
+    return name
+
+
+def resolve_bracket_matches(df_year_sheet, game_index):
+    """SF1/SF2 → F/3RD の順にチーム名・スコア・勝敗を確定させる"""
+    defaults = {
+        "SF1": "準決勝 ①",
+        "SF2": "準決勝 ②",
+        "F": "決勝",
+        "3RD": "3位決定戦",
+    }
+    raw_map = {}
+    if not df_year_sheet.empty and "試合ID" in df_year_sheet.columns:
+        for _, row in df_year_sheet.iterrows():
+            mid = _normalize_match_id(row.get("試合ID"))
+            if mid in defaults:
+                raw_map[mid] = row
+
+    resolved = {}
+    for mid in ["SF1", "SF2", "F", "3RD"]:
+        row = raw_map.get(mid)
+        if row is None:
+            resolved[mid] = {
+                "id": mid,
+                "round_label": defaults[mid],
+                "team_a": "未定",
+                "team_b": "未定",
+                "score_a": None,
+                "score_b": None,
+                "winner": None,
+                "loser": None,
+                "status": "未設定",
+                "source": "―",
+                "date": "",
+                "ground": "",
+                "note": "",
+                "has_conflict": False,
+            }
+            continue
+
+        round_label = _clean_text(row.get("ラウンド")) or defaults[mid]
+        team_a = _resolve_team_placeholder(row.get("チームA"), resolved)
+        team_b = _resolve_team_placeholder(row.get("チームB"), resolved)
+
+        sheet_sa = _parse_optional_int(row.get("得点A"))
+        sheet_sb = _parse_optional_int(row.get("得点B"))
+        sheet_winner = _clean_text(row.get("勝者"))
+        sheet_status = _clean_text(row.get("状態"))
+        sheet_date = _norm_date_str(row.get("日付"))
+        sheet_ground = _clean_text(row.get("球場"))
+        sheet_note = _clean_text(row.get("備考"))
+
+        score_a = sheet_sa
+        score_b = sheet_sb
+        source = "シート入力" if (sheet_sa is not None or sheet_sb is not None) else "―"
+        date_str = sheet_date
+        ground_str = sheet_ground
+        has_conflict = False
+        auto_info = None
+
+        # シートの得点A/Bが両方空欄のときのみ、スコア入力データから自動反映
+        if sheet_sa is None and sheet_sb is None and team_a != "未定" and team_b != "未定":
+            auto_info = _find_auto_score_for_match(team_a, team_b, sheet_date, game_index)
+            if auto_info is not None:
+                score_a = auto_info["score_a"]
+                score_b = auto_info["score_b"]
+                source = "自動反映" if auto_info["is_complete"] else "自動反映(片側のみ)"
+                has_conflict = auto_info["has_conflict"]
+                if not date_str:
+                    date_str = auto_info["date"]
+                if not ground_str:
+                    ground_str = auto_info["ground"]
+
+        if sheet_status in {"中止", "延期"}:
+            status = sheet_status
+        elif sheet_status == "不戦勝":
+            status = "不戦勝"
+        elif sheet_sa is not None and sheet_sb is not None:
+            status = sheet_status if sheet_status in {"終了", "引分"} else "終了"
+        elif auto_info is not None:
+            status = "終了" if auto_info["is_complete"] else "記録途中"
+        elif sheet_winner:
+            status = sheet_status or "終了"
+        else:
+            status = sheet_status or "予定"
+
+        winner = None
+        loser = None
+        if status in {"終了", "不戦勝"}:
+            if sheet_winner:
+                nw = _norm_key(sheet_winner)
+                if nw in {"a", _norm_key(team_a)} and team_a != "未定":
+                    winner, loser = team_a, team_b
+                elif nw in {"b", _norm_key(team_b)} and team_b != "未定":
+                    winner, loser = team_b, team_a
+            if winner is None and score_a is not None and score_b is not None:
+                if score_a > score_b:
+                    winner, loser = team_a, team_b
+                elif score_b > score_a:
+                    winner, loser = team_b, team_a
+                else:
+                    status = "引分"
+
+        resolved[mid] = {
+            "id": mid,
+            "round_label": round_label,
+            "team_a": team_a,
+            "team_b": team_b,
+            "score_a": score_a,
+            "score_b": score_b,
+            "winner": winner,
+            "loser": loser,
+            "status": status,
+            "source": source,
+            "date": date_str,
+            "ground": ground_str,
+            "note": sheet_note,
+            "has_conflict": has_conflict,
+        }
+
+    return resolved
+
+
+def _render_match_card_html(m, accent="#5D989B", tag_text=""):
+    team_a = html.escape(m["team_a"])
+    team_b = html.escape(m["team_b"])
+    score_a = "―" if m["score_a"] is None else str(m["score_a"])
+    score_b = "―" if m["score_b"] is None else str(m["score_b"])
+
+    a_win = bool(m["winner"] and m["winner"] == m["team_a"])
+    b_win = bool(m["winner"] and m["winner"] == m["team_b"])
+
+    a_bg = "#ebf5f5" if a_win else "#ffffff"
+    b_bg = "#ebf5f5" if b_win else "#ffffff"
+    a_fw = "700" if a_win else "500"
+    b_fw = "700" if b_win else "500"
+    a_col = "#134e4a" if a_win else "#1f2937"
+    b_col = "#134e4a" if b_win else "#1f2937"
+    a_mark = " ◀" if a_win else ""
+    b_mark = " ◀" if b_win else ""
+
+    status_colors = {
+        "終了": ("#dcfce7", "#166534"),
+        "不戦勝": ("#fef3c7", "#92400e"),
+        "引分": ("#e0e7ff", "#3730a3"),
+        "記録途中": ("#ffedd5", "#9a3412"),
+        "中止": ("#fee2e2", "#991b1b"),
+        "延期": ("#fee2e2", "#991b1b"),
+        "予定": ("#f3f4f6", "#4b5563"),
+        "未設定": ("#f3f4f6", "#6b7280"),
+    }
+    st_bg, st_fg = status_colors.get(m["status"], ("#f3f4f6", "#4b5563"))
+
+    header_title = html.escape(tag_text or m["round_label"])
+    meta_parts = []
+    if m["date"]:
+        meta_parts.append(html.escape(m["date"]))
+    if m["ground"]:
+        meta_parts.append(html.escape(m["ground"]))
+    meta_text = " / ".join(meta_parts) if meta_parts else "日程・球場未定"
+
+    note_html = ""
+    if m["note"]:
+        note_html += f"<div style='font-size:11px;color:#6b7280;margin-top:2px;'>{html.escape(m['note'])}</div>"
+    if m["has_conflict"]:
+        note_html += "<div style='font-size:11px;color:#b91c1c;font-weight:600;margin-top:2px;'>⚠ 両チーム入力値に差異あり</div>"
+
+    src_badge = ""
+    if m["source"] == "自動反映":
+        src_badge = "<span style='font-size:10px;color:#0f766e;background:#ccfbf1;padding:1px 6px;border-radius:8px;margin-left:4px;'>自動</span>"
+    elif m["source"] == "自動反映(片側のみ)":
+        src_badge = "<span style='font-size:10px;color:#9a3412;background:#ffedd5;padding:1px 6px;border-radius:8px;margin-left:4px;'>片側</span>"
+
+    return (
+        f"<div style='width:100%;box-sizing:border-box;background:#ffffff;border:1.5px solid {accent};"
+        f"border-radius:10px;overflow:hidden;box-shadow:0 2px 6px rgba(0,0,0,0.06);font-family:\"Noto Sans JP\",sans-serif;'>"
+        f"<div style='display:flex;justify-content:space-between;align-items:center;"
+        f"padding:5px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;'>"
+        f"<span style='font-size:11px;font-weight:700;color:#334155;'>{header_title}{src_badge}</span>"
+        f"<span style='font-size:10px;font-weight:700;background:{st_bg};color:{st_fg};padding:1px 7px;border-radius:10px;'>{html.escape(m['status'])}</span>"
+        f"</div>"
+        f"<div style='display:flex;justify-content:space-between;align-items:center;"
+        f"padding:7px 10px;background:{a_bg};border-bottom:1px solid #e5e7eb;color:{a_col};font-weight:{a_fw};font-size:14px;'>"
+        f"<span style='overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:8px;'>{team_a}</span>"
+        f"<span style='font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap;'>{score_a}{a_mark}</span>"
+        f"</div>"
+        f"<div style='display:flex;justify-content:space-between;align-items:center;"
+        f"padding:7px 10px;background:{b_bg};color:{b_col};font-weight:{b_fw};font-size:14px;'>"
+        f"<span style='overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:8px;'>{team_b}</span>"
+        f"<span style='font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap;'>{score_b}{b_mark}</span>"
+        f"</div>"
+        f"<div style='padding:5px 10px;background:#fafaf7;border-top:1px solid #e2e8f0;font-size:11px;color:#475569;'>"
+        f"<div>{meta_text}</div>{note_html}"
+        f"</div>"
+        f"</div>"
+    )
+
+
+def build_4team_bracket_html(resolved):
+    """4チーム＋3位決定戦のトーナメント表HTML（スマホ・タブレット横スクロール対応）"""
+    sf1_card = _render_match_card_html(resolved["SF1"], accent="#5D989B", tag_text="準決勝 ① (SF1)")
+    sf2_card = _render_match_card_html(resolved["SF2"], accent="#5D989B", tag_text="準決勝 ② (SF2)")
+    f_card = _render_match_card_html(resolved["F"], accent="#5D989B", tag_text="🏆 決勝 (F)")
+    t3_card = _render_match_card_html(resolved["3RD"], accent="#b45309", tag_text="🥉 3位決定戦 (3RD)")
+
+    return (
+        "<div style='overflow-x:auto;padding:8px 2px 12px 2px;'>"
+        "<div style='min-width:610px;display:flex;flex-direction:column;gap:8px;'>"
+        "<div style='display:flex;align-items:center;'>"
+        "<div style='width:258px;text-align:center;font-size:13px;font-weight:700;color:#475569;'>準決勝</div>"
+        "<div style='width:52px;'></div>"
+        "<div style='width:258px;text-align:center;font-size:13px;font-weight:700;color:#475569;'>決勝</div>"
+        "</div>"
+        "<div style='display:flex;align-items:stretch;'>"
+        "<div style='display:grid;grid-template-rows:1fr 1fr;width:284px;'>"
+        "<div style='display:flex;align-items:stretch;'>"
+        f"<div style='width:258px;display:flex;align-items:center;padding:8px 0;'>{sf1_card}</div>"
+        "<div style='width:26px;display:flex;flex-direction:column;'>"
+        "<div style='flex:1;'></div>"
+        "<div style='flex:1;border-top:2px solid #5D989B;border-right:2px solid #5D989B;'></div>"
+        "</div>"
+        "</div>"
+        "<div style='display:flex;align-items:stretch;'>"
+        f"<div style='width:258px;display:flex;align-items:center;padding:8px 0;'>{sf2_card}</div>"
+        "<div style='width:26px;display:flex;flex-direction:column;'>"
+        "<div style='flex:1;border-bottom:2px solid #5D989B;border-right:2px solid #5D989B;'></div>"
+        "<div style='flex:1;'></div>"
+        "</div>"
+        "</div>"
+        "</div>"
+        "<div style='width:26px;display:flex;flex-direction:column;'>"
+        "<div style='flex:1;border-bottom:2px solid #5D989B;'></div>"
+        "<div style='flex:1;'></div>"
+        "</div>"
+        f"<div style='width:258px;display:flex;align-items:center;padding:8px 0;'>{f_card}</div>"
+        "</div>"
+        "<div style='display:flex;margin-top:12px;padding-top:14px;border-top:1px dashed #cbd5e1;'>"
+        "<div style='width:310px;display:flex;align-items:center;justify-content:flex-end;padding-right:14px;'>"
+        "<span style='font-size:12px;font-weight:700;color:#b45309;'>準決勝敗者同士</span>"
+        "</div>"
+        f"<div style='width:258px;'>{t3_card}</div>"
+        "</div>"
+        "</div>"
+        "</div>"
+    )
+
+
+def _get_bracket_years(df_bracket_raw):
+    if df_bracket_raw.empty or "年度" not in df_bracket_raw.columns:
+        return []
+    ys = {_norm_year_str(v) for v in df_bracket_raw["年度"].dropna().tolist()}
+    return sorted([y for y in ys if y.isdigit() and len(y) == 4], reverse=True)
+
+
+def render_tournament_tab(df_tour_b_all, df_tour_p_all, df_bracket_raw, hidden_players, selected_year):
+    """SQUAD決勝トーナメント表（4チーム＋3位決定戦）＋別集計スタッツ"""
+    bracket_years = _get_bracket_years(df_bracket_raw)
+    tour_data_years = get_available_years(df_tour_b_all, df_tour_p_all)
+    all_bracket_candidates = sorted(set(bracket_years) | set(tour_data_years), reverse=True)
+
+    if selected_year != "通算":
+        target_bracket_year = selected_year
+    elif all_bracket_candidates:
+        target_bracket_year = st.radio(
+            "トーナメント表の表示年度",
+            options=all_bracket_candidates,
+            index=0,
+            format_func=lambda y: f"{y}年",
+            horizontal=True,
+            key="squad_tour_bracket_year_select",
+        )
+    else:
+        target_bracket_year = ""
+
+    c_head, c_btn = st.columns([4, 1])
+    with c_head:
+        title_year = f"{target_bracket_year}年 " if target_bracket_year else ""
+        st.markdown(f"#### 🏁 {title_year}SQUAD決勝トーナメント（4チーム・3位決定戦）")
+    with c_btn:
+        if st.button("🔄 更新", key=f"refresh_tour_{target_bracket_year or 'all'}", width="stretch"):
+            load_squad_tournament_sheet.clear()
+            load_all_teams_data.clear()
+            st.rerun()
+
+    if df_bracket_raw.empty:
+        st.info(
+            f"マスターDBの「{SQUAD_TOURNAMENT_SHEET}」シートが未作成、またはデータがありません。\n\n"
+            "見出し：`年度 / 試合ID / ラウンド / チームA / チームB / 得点A / 得点B / 勝者 / 状態 / 日付 / 球場 / 備考`\n"
+            "（試合ID：`SF1`・`SF2`・`F`・`3RD`）"
+        )
+    else:
+        df_b_sheet = df_bracket_raw.copy()
+        if "年度" in df_b_sheet.columns and target_bracket_year:
+            df_b_sheet["_norm_year"] = df_b_sheet["年度"].apply(_norm_year_str)
+            df_year_sheet = df_b_sheet[df_b_sheet["_norm_year"] == target_bracket_year].copy()
+        else:
+            df_year_sheet = df_b_sheet
+
+        if df_year_sheet.empty:
+            st.caption(f"{target_bracket_year}年のトーナメント組み合わせは未登録です。")
+        else:
+            df_idx_b = filter_by_year(df_tour_b_all, target_bracket_year) if target_bracket_year else df_tour_b_all
+            df_idx_p = filter_by_year(df_tour_p_all, target_bracket_year) if target_bracket_year else df_tour_p_all
+            game_index = build_tournament_game_index(df_idx_b, df_idx_p)
+            resolved = resolve_bracket_matches(df_year_sheet, game_index)
+
+            # 最終順位サマリー
+            c1, c2, c3, c4 = st.columns(4)
+            for col, label, name in [
+                (c1, "🥇 優勝", resolved["F"]["winner"]),
+                (c2, "🥈 準優勝", resolved["F"]["loser"]),
+                (c3, "🥉 3位", resolved["3RD"]["winner"]),
+                (c4, "4位", resolved["3RD"]["loser"]),
+            ]:
+                with col:
+                    with st.container(border=True):
+                        st.caption(label)
+                        st.markdown(f"**{name or '未定'}**")
+
+            # トーナメント表ブラケット
+            st.markdown(build_4team_bracket_html(resolved), unsafe_allow_html=True)
+
+            # 試合結果一覧テーブル
+            with st.expander("📋 トーナメント試合結果・反映元一覧", expanded=False):
+                summary_rows = []
+                for mid in ["SF1", "SF2", "F", "3RD"]:
+                    m = resolved[mid]
+                    score_txt = (
+                        f"{m['score_a']} - {m['score_b']}"
+                        if (m["score_a"] is not None and m["score_b"] is not None)
+                        else (f"{m['score_a']} - 未入力" if m["score_a"] is not None else "―")
+                    )
+                    summary_rows.append({
+                        "試合ID": m["id"],
+                        "ラウンド": m["round_label"],
+                        "日付": m["date"] or "未定",
+                        "対戦カード": f"{m['team_a']} vs {m['team_b']}",
+                        "スコア": score_txt,
+                        "勝者": m["winner"] or "―",
+                        "状態": m["status"],
+                        "データ元": m["source"],
+                        "球場": m["ground"] or "未定",
+                        "備考": m["note"],
+                    })
+                st.dataframe(pd.DataFrame(summary_rows), width="stretch", hide_index=True)
+
+            if any(resolved[k]["has_conflict"] for k in ["SF1", "SF2", "F", "3RD"]):
+                st.warning(
+                    "両チームが入力したスコアに差異がある試合があります。"
+                    "各チームのスコア修正、またはシートの「得点A」「得点B」列への直接入力で確定できます。"
+                )
+
+    st.divider()
+    year_label = "通算" if selected_year == "通算" else f"{selected_year}年"
+    st.markdown(f"#### 📊 SQUADトーナメント成績（別集計・{year_label}）")
+    st.caption("※ 試合区分「SQUADトーナメント」の記録のみを集計しています（SQUADリーグ本戦の順位・タイトルには含まれません）。")
+
+    if df_tour_b_all.empty and df_tour_p_all.empty:
+        st.info("試合区分が「SQUADトーナメント」のスコアデータはまだありません。")
+        return
+
+    df_tour_b_target = filter_by_year(df_tour_b_all, selected_year)
+    df_tour_p_target = filter_by_year(df_tour_p_all, selected_year)
+
+    sub_t, sub_b, sub_p = st.tabs(["🏆 チーム戦績", "🏏 打撃成績", "⚾ 投手成績"])
+    with sub_t:
+        render_team_standings(
+            df_tour_b_all,
+            df_tour_p_all,
+            tour_data_years,
+            selected_year,
+            key_prefix="squad_tour",
+            scope_label="SQUADトーナメント",
+            default_min_games=1,
+        )
+    with sub_b:
+        render_batting_leaders(
+            df_tour_b_target,
+            hidden_players,
+            key_prefix="squad_tour",
+            scope_label="SQUADトーナメント",
+            year_label=year_label,
+            default_min_ab=1,
+        )
+    with sub_p:
+        render_pitching_leaders(
+            df_tour_p_target,
+            hidden_players,
+            key_prefix="squad_tour",
+            scope_label="SQUADトーナメント",
+            year_label=year_label,
+            default_min_inn=1.0,
+        )
 
 def render_stats_section(df_b, df_p, hidden_players, key_prefix, scope_label, empty_message):
     """年度切り替え＋（チーム順位・打撃・投手）サブタブの共通セクション描画"""
@@ -723,12 +1358,65 @@ def render_stats_section(df_b, df_p, hidden_players, key_prefix, scope_label, em
         render_pitching_leaders(df_p_target, hidden_players, key_prefix, scope_label, year_label)
 
 
+def render_squad_section(df_squad_b, df_squad_p, df_tour_b, df_tour_p, df_bracket_raw, hidden_players):
+    """SQUADリーグ戦績（本戦）＋決勝トーナメント表＆別集計タブの描画"""
+    has_league = not (df_squad_b.empty and df_squad_p.empty)
+    has_tour = not (df_tour_b.empty and df_tour_p.empty and df_bracket_raw.empty)
+
+    if not has_league and not has_tour:
+        st.info(
+            "試合種別が「SQUADリーグ」または「SQUADトーナメント」のデータが見つかりませんでした。\n"
+            "試合登録時の試合区分を選択して記録してください。"
+        )
+        return
+
+    league_years = get_available_years(df_squad_b, df_squad_p)
+    tour_years = get_available_years(df_tour_b, df_tour_p)
+    bracket_years = _get_bracket_years(df_bracket_raw)
+    years = sorted(set(league_years) | set(tour_years) | set(bracket_years), reverse=True)
+
+    year_options = ["通算"] + years
+    default_index = 1 if years else 0
+    selected_year = st.radio(
+        "対象年度",
+        options=year_options,
+        index=default_index,
+        format_func=lambda y: "通算" if y == "通算" else f"{y}年",
+        horizontal=True,
+        key="squad_year_select",
+    )
+    year_label = "通算" if selected_year == "通算" else f"{selected_year}年"
+
+    df_squad_b_target = filter_by_year(df_squad_b, selected_year)
+    df_squad_p_target = filter_by_year(df_squad_p, selected_year)
+
+    tab_team, tab_bat, tab_pit, tab_tour = st.tabs([
+        "🏆 チーム順位・戦績",
+        "🏏 打撃タイトル・ランキング",
+        "⚾ 投手タイトル・ランキング",
+        "🏁 決勝トーナメント",
+    ])
+
+    with tab_team:
+        render_team_standings(df_squad_b, df_squad_p, league_years, selected_year, "squad", "SQUADリーグ")
+
+    with tab_bat:
+        render_batting_leaders(df_squad_b_target, hidden_players, "squad", "SQUADリーグ", year_label)
+
+    with tab_pit:
+        render_pitching_leaders(df_squad_p_target, hidden_players, "squad", "SQUADリーグ", year_label)
+
+    with tab_tour:
+        render_tournament_tab(df_tour_b, df_tour_p, df_bracket_raw, hidden_players, selected_year)
+
+
 def show_league_stats():
     st.markdown("### 🌐 リーグ戦績")
 
     df_all_b, df_all_p, hidden_players = load_all_teams_data()
+    df_bracket_raw = load_squad_tournament_sheet()
 
-    if df_all_b.empty and df_all_p.empty:
+    if df_all_b.empty and df_all_p.empty and df_bracket_raw.empty:
         st.info("集計可能なチームデータが見つかりませんでした。")
         return
 
@@ -737,10 +1425,12 @@ def show_league_stats():
 
     df_squad_b = filter_squad_df(df_all_b)
     df_squad_p = filter_squad_df(df_all_p)
+    df_tour_b = filter_squad_tournament_df(df_all_b)
+    df_tour_p = filter_squad_tournament_df(df_all_p)
 
     scope_total, scope_squad = st.tabs([
         "🌐 トータル（カグスタ加盟全チーム）",
-        "⚔️ SQUADリーグ戦績"
+        "⚔️ SQUADリーグ戦績",
     ])
 
     with scope_total:
@@ -750,18 +1440,15 @@ def show_league_stats():
             hidden_players,
             key_prefix="total",
             scope_label="トータル（全チーム）",
-            empty_message="集計可能なチームデータが見つかりませんでした。"
+            empty_message="集計可能なチームデータが見つかりませんでした。",
         )
 
     with scope_squad:
-        render_stats_section(
+        render_squad_section(
             df_squad_b,
             df_squad_p,
+            df_tour_b,
+            df_tour_p,
+            df_bracket_raw,
             hidden_players,
-            key_prefix="squad",
-            scope_label="SQUADリーグ",
-            empty_message=(
-                "試合種別が「SQUADリーグ」の戦績データが見つかりませんでした。\n"
-                "試合登録時の試合区分で「SQUADリーグ」を選択して記録してください。"
-            )
         )

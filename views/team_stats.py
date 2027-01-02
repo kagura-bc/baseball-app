@@ -352,16 +352,6 @@ def show_team_stats(df_batting, df_pitching, official_game_types=None):
                     prev_display["試合種別"].fillna("").astype(str).str.strip() == target_type
                 ]
 
-        if target_type == "全種別":
-            pass
-        elif target_type == "公式戦 (トータル)":
-            df_display = df_display[df_display["試合種別"].isin(OFFICIAL_GAME_TYPES)]
-            if not prev_display.empty:
-                prev_display = prev_display[prev_display["試合種別"].isin(OFFICIAL_GAME_TYPES)]
-        else:
-            df_display = df_display[df_display["試合種別"] == target_type]
-            if not prev_display.empty:
-                prev_display = prev_display[prev_display["試合種別"] == target_type]
     else:
         df_display = pd.DataFrame()
         prev_display = pd.DataFrame()
